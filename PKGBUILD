@@ -71,6 +71,7 @@ source=(
   "gost-engine::git+https://github.com/gost-engine/engine.git#commit=$_gostcommit"
   "libprov::git+https://github.com/provider-corner/libprov.git#commit=$_libprovcommit"
   freerdp-$_freerdpver-gost-gateway.patch
+  freerdp-$_freerdpver-sdl-events.patch
   gost-rdp
   gost-rdp-import-pfx
   gost-rdp-setup
@@ -83,6 +84,7 @@ sha256sums=('SKIP'
             'SKIP'
             'SKIP'
             'bbcfa1d8a0e3e3013d000a2bf8c8890b9d999f1447c836782e9d5f21bff84a10'
+            '32549df2cec89bf87844e446077e935d10f47c6920184fa7f849722c79db5568'
             'e34d16f2bd95a5cf848e856659e82244e0f8cfbb01200a7983028a002923289e'
             '22f1cbcf796c9e5e916e604d1d160794de109901970d445b422b25880647b91a'
             '012b17d8a8cd8f5373607646aeba947edaa4f0d2d87311f1056867b344dd0e79'
@@ -97,6 +99,7 @@ prepare() {
   git -C gost-engine -c protocol.file.allow=always submodule update
 
   patch -d freerdp -Np1 -i "$srcdir/freerdp-$_freerdpver-gost-gateway.patch"
+  patch -d freerdp -Np1 -i "$srcdir/freerdp-$_freerdpver-sdl-events.patch"
 }
 
 build() {

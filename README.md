@@ -1,5 +1,10 @@
 # gost-rdp: work PC over RDP from Arch Linux
 
+> [!NOTE]
+>
+> | [![AI:X EXECUTE](https://img.shields.io/badge/AI-EXECUTE-grey?style=flat&logoSize=auto&labelColor=13171f)](https://0rwx.com) | AI:X I have used an LLM for implementing and testing the code. I don't understand the implementation myself. I use and rely on this in my daily work. |
+> | ----------------------- | ------------------------------------------------------------------------------------------------ |
+
 Native Linux RDP to your work PC through an RD Gateway that uses GOST TLS and GOST client certificates.
 You don't need a Windows VM, or CryptoPro CSP on Linux.
 

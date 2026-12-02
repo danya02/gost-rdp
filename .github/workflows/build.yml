@@ -1,0 +1,27 @@
+name: build
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: '17 4 * * 1'   # weekly: catches breakage from Arch updates
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - run: pacman -Syu --noconfirm git
+      - uses: actions/checkout@v4
+      - name: build as an unprivileged user
+        run: |
+          useradd -m builder
+          echo 'builder ALL=(ALL) NOPASSWD: /usr/bin/pacman' > /etc/sudoers.d/builder
+          chown -R builder .
+          runuser -u builder -- makepkg -s --noconfirm
+      - name: install and start
+        run: |
+          pacman -U --noconfirm gost-rdp-*.pkg.tar.zst
+          /opt/gost-rdp/bin/xfreerdp /version
+          find /opt/gost-rdp -type f \( -name '*.so*' -o -path '*/bin/*' \) -exec ldd {} + | tee ldd.txt
+          ! grep 'not found' ldd.txt

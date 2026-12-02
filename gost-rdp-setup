@@ -1,0 +1,178 @@
+#!/bin/bash
+# Create or update the gost-rdp profile: gateway, its CA, client certificate, work PC, account.
+# Asks for whatever is not given as an option. Existing settings are the defaults; other lines
+# in the config file are kept.
+set -euo pipefail
+
+PREFIX=/opt/gost-rdp
+CONFIG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/gost-rdp
+CONFIG=${GOST_RDP_CONFIG:-$CONFIG_DIR/config}
+
+usage() {
+	cat <<END
+Usage: gost-rdp setup [options]
+  --gateway HOST   RD gateway host name
+  --ca FILE        CA certificate of the gateway, PEM or DER (repeatable)
+  --ca-sha256 HEX  expected SHA-256 fingerprint of the CA; skips the confirmation
+                   (with exactly one --ca)
+  --pfx FILE       client certificate and key exported from Windows
+  --host NAME      work PC, as in mstsc
+  --user NAME      domain login, without the domain
+  --domain NAME    domain
+Everything else is in $CONFIG.
+END
+}
+die() { echo "gost-rdp setup: $*" >&2; exit 1; }
+
+new_gateway='' new_host='' new_user='' new_domain='' pfx='' ca_sha256='' cas=()
+while (($#)); do
+	case $1 in
+		-h|--help) usage; exit 0 ;;
+		--gateway|--ca|--ca-sha256|--pfx|--host|--user|--domain)
+			(($# >= 2)) || die "$1 needs a value"
+			case $1 in
+				--gateway) new_gateway=$2 ;;
+				--ca) cas+=("$2") ;;
+				--ca-sha256) ca_sha256=$2 ;;
+				--pfx) pfx=$2 ;;
+				--host) new_host=$2 ;;
+				--user) new_user=$2 ;;
+				--domain) new_domain=$2 ;;
+			esac
+			shift 2 ;;
+		*) usage >&2; die "unknown option $1" ;;
+	esac
+done
+
+HOST='' USER_NAME='' DOMAIN='' GATEWAY=''
+CERT=$CONFIG_DIR/client.crt KEY=$CONFIG_DIR/client.key
+# shellcheck source=/dev/null
+[[ ! -r $CONFIG ]] || . "$CONFIG"
+
+# ask VAR "prompt" default: the answer, or the default on an empty line
+ask() {
+	local reply=''
+	read -rp "$2${3:+ [$3]}: " reply || true
+	printf -v "$1" %s "${reply:-$3}"
+}
+confirm() {
+	local reply=''
+	read -rp "$1 [y/N] " reply || true
+	[[ $reply == [yY]* ]]
+}
+# paths typed at a prompt don't get ~ expanded by the shell
+expand() { printf %s "${1/#\~\//$HOME/}"; }
+
+# config lines are shell syntax; %q keeps odd characters from being interpreted
+set_var() {
+	local tmp
+	tmp=$(mktemp "$CONFIG.XXXXXX")
+	LINE="$1=$(printf %q "$2")" NAME=$1 awk '
+		BEGIN { name = ENVIRON["NAME"]; line = ENVIRON["LINE"] }
+		index($0, name "=") == 1 { if (!done) print line; done = 1; next }
+		{ print }
+		END { if (!done) print line }' "$CONFIG" >"$tmp"
+	mv "$tmp" "$CONFIG"
+}
+
+add_ca() {
+	local file=$1 fp want tmp
+	[[ $file != http://* && $file != https://* ]] ||
+		die "download the CA file first, then pass its path"
+	[[ -r $file ]] || die "cannot read $file"
+	tmp=$(mktemp)
+	if ! openssl x509 -in "$file" -out "$tmp" 2>/dev/null; then
+		rm -f "$tmp"
+		die "$file is not a certificate (PEM or DER)"
+	fi
+	if ! openssl x509 -in "$tmp" -noout -ext basicConstraints 2>/dev/null | grep -q CA:TRUE; then
+		rm -f "$tmp"
+		die "$file is not a CA certificate"
+	fi
+	fp=$(openssl x509 -in "$tmp" -noout -fingerprint -sha256 2>/dev/null)
+	fp=${fp#*=}
+	echo
+	openssl x509 -in "$tmp" -noout -subject -issuer -enddate 2>/dev/null
+	echo "SHA-256: $fp"
+	if [[ -n $ca_sha256 ]]; then
+		want=${ca_sha256//[: ]/}
+		if [[ ${want^^} != "${fp//:/}" ]]; then
+			rm -f "$tmp"
+			die "the fingerprint of $file is not the expected one, not trusting it"
+		fi
+	else
+		echo "Anyone holding this CA's key can impersonate the gateway. Compare the fingerprint with"
+		echo "one you got from your IT department some other way than the file itself."
+		confirm "Trust this CA for gost-rdp?" || { rm -f "$tmp"; die "CA not trusted"; }
+	fi
+	mkdir -p "$CONFIG_DIR/certs"
+	install -m644 "$tmp" "$CONFIG_DIR/certs/ca-${fp//:/}.pem"
+	rm -f "$tmp"
+	openssl rehash "$CONFIG_DIR/certs"
+}
+
+# Lets the openssl command decode GOST public keys when printing certificates.
+export OPENSSL_CONF=$PREFIX/etc/openssl-gostprov.cnf
+umask 077
+mkdir -p "$CONFIG_DIR" "$(dirname "$CONFIG")"
+
+[[ -z $ca_sha256 || ${#cas[@]} == 1 ]] || die "--ca-sha256 needs exactly one --ca"
+
+[[ -n $new_gateway ]] || ask new_gateway "RD gateway host name" "$GATEWAY"
+[[ -n $new_gateway ]] || die "a gateway is required"
+
+if ((${#cas[@]} == 0)) && ! compgen -G "$CONFIG_DIR/certs/*.pem" >/dev/null; then
+	ask ca "CA certificate file of the gateway (empty: only the system CAs)" ""
+	[[ -z $ca ]] || cas=("$(expand "$ca")")
+fi
+for ca in "${cas[@]}"; do add_ca "$ca"; done
+
+if [[ -z $pfx && ! ( -r $CERT && -r $KEY ) ]]; then
+	ask pfx "PFX file with your client certificate (empty: later)" ""
+	pfx=$(expand "$pfx")
+fi
+if [[ -n $pfx ]]; then
+	[[ -r $pfx ]] || die "cannot read $pfx"
+	import=$(mktemp -d "$CONFIG_DIR/import.XXXXXX")
+	trap 'rm -rf "$import"' EXIT
+	gost-rdp-import-pfx "$pfx" "$import"
+	for f in client.crt client.key; do
+		# the previous certificate stays as .old
+		[[ ! -e $CONFIG_DIR/$f ]] || mv "$CONFIG_DIR/$f" "$CONFIG_DIR/$f.old"
+		mv "$import/$f" "$CONFIG_DIR/$f"
+	done
+	CERT=$CONFIG_DIR/client.crt KEY=$CONFIG_DIR/client.key
+	echo "installed as $CERT and $KEY"
+fi
+
+[[ -n $new_host ]] || ask new_host "Work PC name" "$HOST"
+[[ -n $new_domain ]] || ask new_domain "Domain" "$DOMAIN"
+[[ -n $new_user ]] || ask new_user "Domain login" "$USER_NAME"
+[[ -n $new_host && -n $new_user ]] || die "the work PC name and the login are required"
+
+if [[ -e $CONFIG ]]; then
+	cp -p "$CONFIG" "$CONFIG.bak"
+else
+	install -m600 "$PREFIX/share/config.example" "$CONFIG"
+fi
+set_var GATEWAY "$new_gateway"
+set_var HOST "$new_host"
+set_var DOMAIN "$new_domain"
+set_var USER_NAME "$new_user"
+set_var CERT "$CERT"
+set_var KEY "$KEY"
+echo
+echo "wrote $CONFIG"
+
+account=${new_domain:+$new_domain\\}$new_user
+if [[ -t 0 ]] && command -v secret-tool >/dev/null &&
+	! secret-tool lookup rdp-user "$account" >/dev/null 2>&1 &&
+	confirm "Store the password of $account in the keyring?"; then
+	secret-tool store --label="RDP $account" rdp-user "$account" ||
+		echo "could not store it, see the README; xfreerdp will ask for the password" >&2
+fi
+if [[ -r $CERT && -r $KEY ]]; then
+	echo "Connect with: gost-rdp"
+else
+	echo "Still missing: your client certificate. Run: gost-rdp setup --pfx FILE"
+fi

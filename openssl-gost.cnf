@@ -1,0 +1,10 @@
+# OPENSSL_CONF for gost-rdp: GOST TLS cipher suites via gost-engine
+openssl_conf = openssl_def
+[openssl_def]
+engines = engines_sect
+[engines_sect]
+gost = gost_sect
+[gost_sect]
+engine_id = gost
+dynamic_path = /opt/gost-rdp/lib/gost/gost.so
+default_algorithms = ALL

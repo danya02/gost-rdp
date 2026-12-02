@@ -1,0 +1,918 @@
+diff --git a/client/common/cmdline.c b/client/common/cmdline.c
+index 800e16e..d23fc96 100644
+--- a/client/common/cmdline.c
++++ b/client/common/cmdline.c
+@@ -4877,6 +4877,27 @@ static BOOL parse_gateway_options(rdpSettings* settings, const COMMAND_LINE_ARGU
+ 						goto fail;
+ 					validOption = TRUE;
+ 				}
++				else if (option_equals(argval, "extauth-sc"))
++				{
++					if (!freerdp_settings_set_bool(settings, FreeRDP_GatewayHttpExtAuthSmartcard,
++					                               TRUE))
++						goto fail;
++					validOption = TRUE;
++				}
++				else if (option_starts_with("sc-cert:", argval))
++				{
++					if (!freerdp_settings_set_string(settings, FreeRDP_GatewaySmartcardCertificate,
++					                                 option_starts_with("sc-cert:", argval)))
++						goto fail;
++					validOption = TRUE;
++				}
++				else if (option_starts_with("sc-key:", argval))
++				{
++					if (!freerdp_settings_set_string(settings, FreeRDP_GatewaySmartcardPrivateKey,
++					                                 option_starts_with("sc-key:", argval)))
++						goto fail;
++					validOption = TRUE;
++				}
+ 			}
+ 
+ 			if (!validOption)
+diff --git a/client/common/cmdline.h b/client/common/cmdline.h
+index 82629f7..dfa7d4d 100644
+--- a/client/common/cmdline.h
++++ b/client/common/cmdline.h
+@@ -197,8 +197,9 @@ static const COMMAND_LINE_ARGUMENT_A global_cmd_args[] = {
+ 	{ "gateway", COMMAND_LINE_VALUE_REQUIRED,
+ 	  "g:<gateway>[:<port>],u:<user>,d:<domain>,p:<password>,usage-method:["
+ 	  "direct|detect],access-token:<"
+-	  "token>,type:[rpc|http[,no-websockets][,extauth-sspi-ntlm]|auto[,no-websockets][,extauth-"
+-	  "sspi-ntlm]]|arm,url:<wss://url>,bearer:<oauth2-bearer-token>,timeout:<1-600000 ms>",
++	  "token>,type:[rpc|http[,no-websockets][,extauth-sspi-ntlm|,extauth-sc]|auto[,no-websockets]"
++	  "[,extauth-sspi-ntlm|,extauth-sc]]|arm,url:<wss://url>,bearer:<oauth2-bearer-token>,"
++	  "timeout:<1-600000 ms>,sc-cert:<pem file>,sc-key:<pem file>",
+ 	  nullptr, nullptr, -1, "gw", "Gateway Hostname" },
+ #if defined(WITH_FREERDP_DEPRECATED_COMMANDLINE)
+ 	{ "g", COMMAND_LINE_VALUE_REQUIRED, "<gateway>[:<port>]", nullptr, nullptr, -1, nullptr,
+diff --git a/include/freerdp/settings_types_private.h b/include/freerdp/settings_types_private.h
+index 90988f5..84f4fc6 100644
+--- a/include/freerdp/settings_types_private.h
++++ b/include/freerdp/settings_types_private.h
+@@ -568,7 +568,18 @@ struct rdp_settings
+ 		                                                             * Add a login_hint=<user> to requests
+ 		                                                             * @since version 3.34.0
+ 		                                                             */
+-	UINT64 padding2112[2112 - 2031];                                /* 2031 */
++	SETTINGS_DEPRECATED(ALIGN64 BOOL GatewayHttpExtAuthSmartcard);  /** 2031
++		                                                             * RDG HTTP_EXTENDED_AUTH_SC
++		                                                             */
++	SETTINGS_DEPRECATED(ALIGN64 char* GatewaySmartcardCertificate); /** 2032
++		                                                             * PEM client certificate for
++		                                                             * HTTP_EXTENDED_AUTH_SC
++		                                                             */
++	SETTINGS_DEPRECATED(ALIGN64 char* GatewaySmartcardPrivateKey);  /** 2033
++		                                                             * PEM private key for
++		                                                             * HTTP_EXTENDED_AUTH_SC
++		                                                             */
++	UINT64 padding2112[2112 - 2034];                                /* 2034 */
+ 
+ 	/**
+ 	 * RemoteApp
+diff --git a/libfreerdp/common/settings_getters.c b/libfreerdp/common/settings_getters.c
+index a4894b1..3f050ee 100644
+--- a/libfreerdp/common/settings_getters.c
++++ b/libfreerdp/common/settings_getters.c
+@@ -4,6 +4,8 @@
+ 
+ #include <freerdp/settings_types_private.h>
+ 
++
++
+ #include "../core/settings.h"
+ 
+ #include <winpr/assert.h>
+@@ -255,6 +257,9 @@ BOOL freerdp_settings_get_bool(WINPR_ATTR_UNUSED const rdpSettings* settings,
+ 		case FreeRDP_GatewayEnabled:
+ 			return settings->GatewayEnabled;
+ 
++		case FreeRDP_GatewayHttpExtAuthSmartcard:
++			return settings->GatewayHttpExtAuthSmartcard;
++
+ 		case FreeRDP_GatewayHttpExtAuthSspiNtlm:
+ 			return settings->GatewayHttpExtAuthSspiNtlm;
+ 
+@@ -956,6 +961,10 @@ BOOL freerdp_settings_set_bool(WINPR_ATTR_UNUSED rdpSettings* settings,
+ 			settings->GatewayEnabled = cnv.c;
+ 			break;
+ 
++		case FreeRDP_GatewayHttpExtAuthSmartcard:
++			settings->GatewayHttpExtAuthSmartcard = cnv.c;
++			break;
++
+ 		case FreeRDP_GatewayHttpExtAuthSspiNtlm:
+ 			settings->GatewayHttpExtAuthSspiNtlm = cnv.c;
+ 			break;
+@@ -2085,19 +2094,19 @@ UINT32 freerdp_settings_get_uint32(WINPR_ATTR_UNUSED const rdpSettings* settings
+ 
+ #if !defined(WITHOUT_FREERDP_3x_DEPRECATED)
+ 		// API Compatibility section, remove with FreeRDP 4.x
+-			WINPR_PRAGMA_DIAG_PUSH
+-			WINPR_PRAGMA_DIAG("-Wswitch")
++WINPR_PRAGMA_DIAG_PUSH
++WINPR_PRAGMA_DIAG("-Wswitch")
+ 		case (FreeRDP_Settings_Keys_UInt32)FreeRDP_MonitorLocalShiftX:
+ 			return (UINT32)settings->MonitorLocalShiftX;
+ 
+-			WINPR_PRAGMA_DIAG_POP
+-			// API Compatibility section, remove with FreeRDP 4.x
+-			WINPR_PRAGMA_DIAG_PUSH
+-			WINPR_PRAGMA_DIAG("-Wswitch")
++WINPR_PRAGMA_DIAG_POP
++		// API Compatibility section, remove with FreeRDP 4.x
++WINPR_PRAGMA_DIAG_PUSH
++WINPR_PRAGMA_DIAG("-Wswitch")
+ 		case (FreeRDP_Settings_Keys_UInt32)FreeRDP_MonitorLocalShiftY:
+ 			return (UINT32)settings->MonitorLocalShiftY;
+ 
+-			WINPR_PRAGMA_DIAG_POP
++WINPR_PRAGMA_DIAG_POP
+ #endif
+ 		default:
+ 			WLog_ERR(TAG, "Invalid key index %d [%s|%s]", id, freerdp_settings_get_name_for_key(id),
+@@ -2641,21 +2650,21 @@ BOOL freerdp_settings_set_uint32(WINPR_ATTR_UNUSED rdpSettings* settings,
+ 
+ #if !defined(WITHOUT_FREERDP_3x_DEPRECATED)
+ 		// API Compatibility section, remove with FreeRDP 4.x
+-			WINPR_PRAGMA_DIAG_PUSH
+-			WINPR_PRAGMA_DIAG("-Wswitch")
++WINPR_PRAGMA_DIAG_PUSH
++WINPR_PRAGMA_DIAG("-Wswitch")
+ 		case FreeRDP_MonitorLocalShiftX:
+ 			settings->MonitorLocalShiftX = (int32_t)cnv.c;
+ 			break;
+ 
+-			WINPR_PRAGMA_DIAG_POP
+-			// API Compatibility section, remove with FreeRDP 4.x
+-			WINPR_PRAGMA_DIAG_PUSH
+-			WINPR_PRAGMA_DIAG("-Wswitch")
++WINPR_PRAGMA_DIAG_POP
++		// API Compatibility section, remove with FreeRDP 4.x
++WINPR_PRAGMA_DIAG_PUSH
++WINPR_PRAGMA_DIAG("-Wswitch")
+ 		case FreeRDP_MonitorLocalShiftY:
+ 			settings->MonitorLocalShiftY = (int32_t)cnv.c;
+ 			break;
+ 
+-			WINPR_PRAGMA_DIAG_POP
++WINPR_PRAGMA_DIAG_POP
+ #endif
+ 		default:
+ 			WLog_ERR(TAG, "Invalid key index %d [%s|%s]", id, freerdp_settings_get_name_for_key(id),
+@@ -2987,6 +2996,12 @@ const char* freerdp_settings_get_string(WINPR_ATTR_UNUSED const rdpSettings* set
+ 		case FreeRDP_GatewayPassword:
+ 			return settings->GatewayPassword;
+ 
++		case FreeRDP_GatewaySmartcardCertificate:
++			return settings->GatewaySmartcardCertificate;
++
++		case FreeRDP_GatewaySmartcardPrivateKey:
++			return settings->GatewaySmartcardPrivateKey;
++
+ 		case FreeRDP_GatewayUrl:
+ 			return settings->GatewayUrl;
+ 
+@@ -3337,6 +3352,12 @@ char* freerdp_settings_get_string_writable(rdpSettings* settings, FreeRDP_Settin
+ 		case FreeRDP_GatewayPassword:
+ 			return settings->GatewayPassword;
+ 
++		case FreeRDP_GatewaySmartcardCertificate:
++			return settings->GatewaySmartcardCertificate;
++
++		case FreeRDP_GatewaySmartcardPrivateKey:
++			return settings->GatewaySmartcardPrivateKey;
++
+ 		case FreeRDP_GatewayUrl:
+ 			return settings->GatewayUrl;
+ 
+@@ -3699,6 +3720,12 @@ BOOL freerdp_settings_set_string_(WINPR_ATTR_UNUSED rdpSettings* settings,
+ 		case FreeRDP_GatewayPassword:
+ 			return update_string_(&settings->GatewayPassword, cnv.c, len);
+ 
++		case FreeRDP_GatewaySmartcardCertificate:
++			return update_string_(&settings->GatewaySmartcardCertificate, cnv.c, len);
++
++		case FreeRDP_GatewaySmartcardPrivateKey:
++			return update_string_(&settings->GatewaySmartcardPrivateKey, cnv.c, len);
++
+ 		case FreeRDP_GatewayUrl:
+ 			return update_string_(&settings->GatewayUrl, cnv.c, len);
+ 
+@@ -3947,7 +3974,8 @@ BOOL freerdp_settings_set_string_copy_(WINPR_ATTR_UNUSED rdpSettings* settings,
+ 			return update_string_copy_(&settings->AuthenticationPackageList, cnv.cc, len, cleanup);
+ 
+ 		case FreeRDP_AuthenticationServiceClass:
+-			return update_string_copy_(&settings->AuthenticationServiceClass, cnv.cc, len, cleanup);
++			return update_string_copy_(&settings->AuthenticationServiceClass, cnv.cc, len,
++			                           cleanup);
+ 
+ 		case FreeRDP_BitmapCachePersistFile:
+ 			return update_string_copy_(&settings->BitmapCachePersistFile, cnv.cc, len, cleanup);
+@@ -4080,6 +4108,14 @@ BOOL freerdp_settings_set_string_copy_(WINPR_ATTR_UNUSED rdpSettings* settings,
+ 		case FreeRDP_GatewayPassword:
+ 			return update_string_copy_(&settings->GatewayPassword, cnv.cc, len, cleanup);
+ 
++		case FreeRDP_GatewaySmartcardCertificate:
++			return update_string_copy_(&settings->GatewaySmartcardCertificate, cnv.cc, len,
++			                           cleanup);
++
++		case FreeRDP_GatewaySmartcardPrivateKey:
++			return update_string_copy_(&settings->GatewaySmartcardPrivateKey, cnv.cc, len,
++			                           cleanup);
++
+ 		case FreeRDP_GatewayUrl:
+ 			return update_string_copy_(&settings->GatewayUrl, cnv.cc, len, cleanup);
+ 
+@@ -4530,3 +4566,5 @@ BOOL freerdp_settings_set_pointer(WINPR_ATTR_UNUSED rdpSettings* settings,
+ 	}
+ 	return TRUE;
+ }
++
++
+diff --git a/libfreerdp/common/settings_str.h b/libfreerdp/common/settings_str.h
+index 6964e94..cdacd26 100644
+--- a/libfreerdp/common/settings_str.h
++++ b/libfreerdp/common/settings_str.h
+@@ -113,6 +113,8 @@ static const struct settings_str_entry settings_map[] = {
+ 	{ FreeRDP_GatewayAvdUseTenantid, FREERDP_SETTINGS_TYPE_BOOL, "FreeRDP_GatewayAvdUseTenantid" },
+ 	{ FreeRDP_GatewayBypassLocal, FREERDP_SETTINGS_TYPE_BOOL, "FreeRDP_GatewayBypassLocal" },
+ 	{ FreeRDP_GatewayEnabled, FREERDP_SETTINGS_TYPE_BOOL, "FreeRDP_GatewayEnabled" },
++	{ FreeRDP_GatewayHttpExtAuthSmartcard, FREERDP_SETTINGS_TYPE_BOOL,
++	  "FreeRDP_GatewayHttpExtAuthSmartcard" },
+ 	{ FreeRDP_GatewayHttpExtAuthSspiNtlm, FREERDP_SETTINGS_TYPE_BOOL,
+ 	  "FreeRDP_GatewayHttpExtAuthSspiNtlm" },
+ 	{ FreeRDP_GatewayHttpTransport, FREERDP_SETTINGS_TYPE_BOOL, "FreeRDP_GatewayHttpTransport" },
+@@ -541,6 +543,10 @@ static const struct settings_str_entry settings_map[] = {
+ 	{ FreeRDP_GatewayHttpReferer, FREERDP_SETTINGS_TYPE_STRING, "FreeRDP_GatewayHttpReferer" },
+ 	{ FreeRDP_GatewayHttpUserAgent, FREERDP_SETTINGS_TYPE_STRING, "FreeRDP_GatewayHttpUserAgent" },
+ 	{ FreeRDP_GatewayPassword, FREERDP_SETTINGS_TYPE_STRING, "FreeRDP_GatewayPassword" },
++	{ FreeRDP_GatewaySmartcardCertificate, FREERDP_SETTINGS_TYPE_STRING,
++	  "FreeRDP_GatewaySmartcardCertificate" },
++	{ FreeRDP_GatewaySmartcardPrivateKey, FREERDP_SETTINGS_TYPE_STRING,
++	  "FreeRDP_GatewaySmartcardPrivateKey" },
+ 	{ FreeRDP_GatewayUrl, FREERDP_SETTINGS_TYPE_STRING, "FreeRDP_GatewayUrl" },
+ 	{ FreeRDP_GatewayUsername, FREERDP_SETTINGS_TYPE_STRING, "FreeRDP_GatewayUsername" },
+ 	{ FreeRDP_HomePath, FREERDP_SETTINGS_TYPE_STRING, "FreeRDP_HomePath" },
+@@ -662,4 +668,6 @@ static const struct settings_str_entry settings_map[] = {
+ 	{ FreeRDP_instance, FREERDP_SETTINGS_TYPE_POINTER, "FreeRDP_instance" },
+ };
+ 
++
+ #endif
++
+diff --git a/libfreerdp/core/gateway/http.c b/libfreerdp/core/gateway/http.c
+index 6069355..59b678a 100644
+--- a/libfreerdp/core/gateway/http.c
++++ b/libfreerdp/core/gateway/http.c
+@@ -1715,6 +1715,14 @@ BOOL http_request_set_header(HttpRequest* request, const char* key, const char*
+ 	return rc;
+ }
+ 
++const char* http_context_get_header(HttpContext* context, const char* key)
++{
++	if (!context || !key)
++		return nullptr;
++
++	return HashTable_GetItemValue(context->headers, key);
++}
++
+ BOOL http_context_set_header_va(HttpContext* context, const char* key, const char* value,
+                                 va_list ap)
+ {
+diff --git a/libfreerdp/core/gateway/http.h b/libfreerdp/core/gateway/http.h
+index 8def3b5..16a233c 100644
+--- a/libfreerdp/core/gateway/http.h
++++ b/libfreerdp/core/gateway/http.h
+@@ -110,6 +110,9 @@ WINPR_ATTR_FORMAT_ARG(3, 4)
+ FREERDP_LOCAL BOOL http_context_set_header(HttpContext* context, const char* key,
+                                            WINPR_FORMAT_ARG const char* value, ...);
+ 
++WINPR_ATTR_NODISCARD
++FREERDP_LOCAL const char* http_context_get_header(HttpContext* context, const char* key);
++
+ WINPR_ATTR_NODISCARD
+ WINPR_ATTR_FORMAT_ARG(3, 0)
+ FREERDP_LOCAL BOOL http_context_set_header_va(HttpContext* context, const char* key,
+diff --git a/libfreerdp/core/gateway/rdg.c b/libfreerdp/core/gateway/rdg.c
+index a99f711..4c22981 100644
+--- a/libfreerdp/core/gateway/rdg.c
++++ b/libfreerdp/core/gateway/rdg.c
+@@ -37,6 +37,11 @@
+ #include <freerdp/error.h>
+ #include <freerdp/utils/ringbuffer.h>
+ #include <freerdp/utils/smartcardlogon.h>
++#include <freerdp/crypto/crypto.h>
++
++#include <openssl/err.h>
++#include <openssl/pem.h>
++#include <openssl/ssl.h>
+ 
+ #include "rdg.h"
+ #include "websocket.h"
+@@ -63,6 +68,12 @@
+ #define HTTP_EXTENDED_AUTH_SSPI_NTLM 0x04 /* NTLM extended authentication. */
+ #define HTTP_EXTENDED_AUTH_BEARER 0x08    /* HTTP Bearer authentication. */
+ 
++/* HTTP_EXTENDED_AUTH_SC runs a TLS handshake with client certificate authentication
++ * inside EXTENDED_AUTH_MSG packets. These suites cover gateways using GOST TLS. */
++#define RDG_SC_DEFAULT_CIPHERS                                                       \
++	"GOST2012-KUZNYECHIK-KUZNYECHIKOMAC:GOST2012-MAGMA-MAGMAOMAC:"                 \
++	"IANA-GOST2012-GOST8912-GOST8912:LEGACY-GOST2012-GOST8912-GOST8912:DEFAULT"
++
+ /* HTTP packet types. */
+ typedef enum
+ {
+@@ -143,6 +154,13 @@ struct rdp_rdg
+ 	 * without losing it, and the next read goes on from there (rdg_read_data_packet). */
+ 	BYTE nextHeader[8];
+ 	size_t nextHeaderLengthRead;
++
++	/* HTTP_EXTENDED_AUTH_SC inner TLS session */
++	SSL_CTX* scCtx;
++	SSL* scSsl;
++	BIO* scReadBio;
++	BIO* scWriteBio;
++	BOOL scHandshakeDone;
+ };
+ 
+ enum
+@@ -511,20 +529,15 @@ static BOOL rdg_send_handshake(rdpRdg* rdg)
+ }
+ 
+ WINPR_ATTR_NODISCARD
+-static BOOL rdg_send_extauth_sspi(rdpRdg* rdg)
++static BOOL rdg_send_extauth_msg(rdpRdg* rdg, const BYTE* blob, size_t blobLength)
+ {
+-	wStream* s = nullptr;
+-	BOOL status = 0;
+-	UINT32 packetSize = 8 + 4 + 2;
+-
+ 	WINPR_ASSERT(rdg);
+ 
+-	const SecBuffer* authToken = credssp_auth_get_output_buffer(rdg->auth);
+-	if (!authToken)
++	if (blobLength > UINT16_MAX)
+ 		return FALSE;
+-	packetSize += authToken->cbBuffer;
+ 
+-	s = Stream_New(nullptr, packetSize);
++	const UINT32 packetSize = (UINT32)(8 + 4 + 2 + blobLength);
++	wStream* s = Stream_New(nullptr, packetSize);
+ 
+ 	if (!s)
+ 		return FALSE;
+@@ -533,16 +546,293 @@ static BOOL rdg_send_extauth_sspi(rdpRdg* rdg)
+ 	Stream_Write_UINT16(s, 0);                          /* Reserved (2 bytes) */
+ 	Stream_Write_UINT32(s, packetSize);                 /* PacketLength (4 bytes) */
+ 	Stream_Write_UINT32(s, ERROR_SUCCESS);              /* Error code */
+-	Stream_Write_UINT16(s, (UINT16)authToken->cbBuffer);
+-	Stream_Write(s, authToken->pvBuffer, authToken->cbBuffer);
++	Stream_Write_UINT16(s, (UINT16)blobLength);
++	Stream_Write(s, blob, blobLength);
+ 
+ 	Stream_SealLength(s);
+-	status = rdg_write_packet(rdg, s);
++	const BOOL status = rdg_write_packet(rdg, s);
+ 	Stream_Free(s, TRUE);
+ 
+ 	return status;
+ }
+ 
++static BOOL rdg_send_extauth_sspi(rdpRdg* rdg)
++{
++	WINPR_ASSERT(rdg);
++
++	const SecBuffer* authToken = credssp_auth_get_output_buffer(rdg->auth);
++	if (!authToken)
++		return FALSE;
++
++	return rdg_send_extauth_msg(rdg, authToken->pvBuffer, authToken->cbBuffer);
++}
++
++static void rdg_sc_log_openssl_errors(rdpRdg* rdg, const char* what)
++{
++	unsigned long err = 0;
++	char buffer[256] = WINPR_C_ARRAY_INIT;
++
++	WLog_Print(rdg->log, WLOG_ERROR, "%s failed", what);
++	while ((err = ERR_get_error()) != 0)
++	{
++		ERR_error_string_n(err, buffer, sizeof(buffer));
++		WLog_Print(rdg->log, WLOG_ERROR, "  %s", buffer);
++	}
++}
++
++static void rdg_sc_free(rdpRdg* rdg)
++{
++	WINPR_ASSERT(rdg);
++
++	SSL_free(rdg->scSsl); /* also frees the memory BIOs */
++	SSL_CTX_free(rdg->scCtx);
++	rdg->scSsl = nullptr;
++	rdg->scCtx = nullptr;
++	rdg->scReadBio = nullptr;
++	rdg->scWriteBio = nullptr;
++	rdg->scHandshakeDone = FALSE;
++}
++
++WINPR_ATTR_NODISCARD
++static X509* rdg_sc_load_certificate(rdpRdg* rdg)
++{
++	const char* file =
++	    freerdp_settings_get_string(rdg->context->settings, FreeRDP_GatewaySmartcardCertificate);
++	if (!file)
++	{
++		WLog_Print(rdg->log, WLOG_ERROR, "smart card gateway authentication requires sc-cert");
++		return nullptr;
++	}
++
++	BIO* bio = BIO_new_file(file, "rb");
++	if (!bio)
++	{
++		WLog_Print(rdg->log, WLOG_ERROR, "unable to open gateway certificate %s", file);
++		return nullptr;
++	}
++
++	X509* x509 = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr);
++	BIO_free_all(bio);
++	if (!x509)
++		rdg_sc_log_openssl_errors(rdg, "PEM_read_bio_X509");
++	return x509;
++}
++
++/* RDG-User-Id: base64 of the UTF-16LE marshaled certificate credential ("@@B..."), as sent
++ * by mstsc for smart card authentication. */
++WINPR_ATTR_NODISCARD
++static BOOL rdg_sc_set_user_id(rdpRdg* rdg)
++{
++	BOOL rc = FALSE;
++	LPSTR marshaled = nullptr;
++	WCHAR* wide = nullptr;
++	char* b64 = nullptr;
++	size_t wideLength = 0;
++	CERT_CREDENTIAL_INFO certInfo = { sizeof(CERT_CREDENTIAL_INFO), WINPR_C_ARRAY_INIT };
++	unsigned int hashLength = sizeof(certInfo.rgbHashOfCert);
++
++	X509* x509 = rdg_sc_load_certificate(rdg);
++	if (!x509)
++		return FALSE;
++
++	if ((X509_digest(x509, EVP_sha1(), certInfo.rgbHashOfCert, &hashLength) != 1) ||
++	    (hashLength != sizeof(certInfo.rgbHashOfCert)))
++		goto out;
++
++	if (!CredMarshalCredentialA(CertCredential, &certInfo, &marshaled))
++		goto out;
++
++	wide = ConvertUtf8ToWCharAlloc(marshaled, &wideLength);
++	if (!wide)
++		goto out;
++
++	b64 = crypto_base64_encode((const BYTE*)wide, wideLength * sizeof(WCHAR));
++	if (!b64)
++		goto out;
++
++	WLog_Print(rdg->log, WLOG_DEBUG, "smart card user id %s", marshaled);
++	rc = http_context_set_header(rdg->http, "RDG-User-Id", "%s", b64);
++out:
++	free(b64);
++	free(wide);
++	free(marshaled);
++	X509_free(x509);
++	return rc;
++}
++
++WINPR_ATTR_NODISCARD
++static BOOL rdg_sc_init(rdpRdg* rdg)
++{
++	WINPR_ASSERT(rdg);
++	rdpSettings* settings = rdg->context->settings;
++
++	const char* keyFile = freerdp_settings_get_string(settings, FreeRDP_GatewaySmartcardPrivateKey);
++	const char* certFile =
++	    freerdp_settings_get_string(settings, FreeRDP_GatewaySmartcardCertificate);
++	const char* ciphers = freerdp_settings_get_string(settings, FreeRDP_AllowedTlsCiphers);
++
++	if (!certFile || !keyFile)
++	{
++		WLog_Print(rdg->log, WLOG_ERROR,
++		           "smart card gateway authentication requires sc-cert and sc-key");
++		return FALSE;
++	}
++
++	rdg_sc_free(rdg);
++
++	rdg->scCtx = SSL_CTX_new(TLS_client_method());
++	if (!rdg->scCtx)
++		goto fail;
++
++	if ((SSL_CTX_set_min_proto_version(rdg->scCtx, TLS1_2_VERSION) != 1) ||
++	    (SSL_CTX_set_max_proto_version(rdg->scCtx, TLS1_2_VERSION) != 1))
++		goto fail;
++
++	SSL_CTX_set_security_level(
++	    rdg->scCtx,
++	    WINPR_ASSERTING_INT_CAST(int, freerdp_settings_get_uint32(settings, FreeRDP_TlsSecLevel)));
++
++	if (SSL_CTX_set_cipher_list(rdg->scCtx, ciphers ? ciphers : RDG_SC_DEFAULT_CIPHERS) != 1)
++		goto fail;
++
++	if ((SSL_CTX_use_certificate_chain_file(rdg->scCtx, certFile) != 1) ||
++	    (SSL_CTX_use_PrivateKey_file(rdg->scCtx, keyFile, SSL_FILETYPE_PEM) != 1) ||
++	    (SSL_CTX_check_private_key(rdg->scCtx) != 1))
++		goto fail;
++
++	/* The gateway presents its TLS certificate again; it is compared against the already
++	 * verified outer connection once the handshake completes. */
++	SSL_CTX_set_verify(rdg->scCtx, SSL_VERIFY_NONE, nullptr);
++
++	rdg->scSsl = SSL_new(rdg->scCtx);
++	rdg->scReadBio = BIO_new(BIO_s_mem());
++	rdg->scWriteBio = BIO_new(BIO_s_mem());
++	if (!rdg->scSsl || !rdg->scReadBio || !rdg->scWriteBio)
++	{
++		BIO_free(rdg->scReadBio);
++		BIO_free(rdg->scWriteBio);
++		goto fail;
++	}
++
++	SSL_set_bio(rdg->scSsl, rdg->scReadBio, rdg->scWriteBio);
++	if (SSL_set_tlsext_host_name(rdg->scSsl, settings->GatewayHostname) != 1)
++		goto fail;
++	SSL_set_connect_state(rdg->scSsl);
++	return TRUE;
++
++fail:
++	rdg_sc_log_openssl_errors(rdg, "smart card gateway authentication setup");
++	rdg_sc_free(rdg);
++	return FALSE;
++}
++
++WINPR_ATTR_NODISCARD
++static BOOL rdg_sc_send_pending(rdpRdg* rdg)
++{
++	const size_t pending = BIO_ctrl_pending(rdg->scWriteBio);
++	if (pending == 0)
++		return TRUE;
++	if (pending > UINT16_MAX)
++		return FALSE;
++
++	BYTE* buffer = malloc(pending);
++	if (!buffer)
++		return FALSE;
++
++	BOOL rc = FALSE;
++	if (BIO_read(rdg->scWriteBio, buffer, (int)pending) == (int)pending)
++		rc = rdg_send_extauth_msg(rdg, buffer, pending);
++	free(buffer);
++	return rc;
++}
++
++WINPR_ATTR_NODISCARD
++static BOOL rdg_sc_check_peer(rdpRdg* rdg)
++{
++	X509* inner = SSL_get_peer_certificate(rdg->scSsl);
++	X509* outer = SSL_get_peer_certificate(rdg->tlsOut->ssl);
++	const BOOL match = inner && outer && (X509_cmp(inner, outer) == 0);
++
++	if (!match)
++		WLog_Print(rdg->log, WLOG_ERROR,
++		           "smart card authentication: gateway certificate differs from the TLS "
++		           "connection certificate");
++	X509_free(inner);
++	X509_free(outer);
++	return match;
++}
++
++/* After the inner handshake the client sends a channel binding token as application data:
++ * UTF-16LE "<RDG-Connection-Id>:b48ab399-022e-47b7-9492-7765d9699199" including the
++ * terminating NUL (constant from mstscax CAAHttpClientTunnel::StartExtendedAuth). The
++ * gateway answers with an empty EXTENDED_AUTH_MSG once it accepts the authentication. */
++#define RDG_SC_CB_TOKEN_SUFFIX "b48ab399-022e-47b7-9492-7765d9699199"
++
++WINPR_ATTR_NODISCARD
++static BOOL rdg_sc_send_cb_token(rdpRdg* rdg)
++{
++	const char* connectionId = http_context_get_header(rdg->http, "RDG-Connection-Id");
++	if (!connectionId)
++		return FALSE;
++
++	char* token = nullptr;
++	size_t tokenLength = 0;
++	winpr_asprintf(&token, &tokenLength, "%s:%s", connectionId, RDG_SC_CB_TOKEN_SUFFIX);
++	if (!token)
++		return FALSE;
++
++	size_t wideLength = 0;
++	WCHAR* wide = ConvertUtf8ToWCharAlloc(token, &wideLength);
++	free(token);
++	if (!wide)
++		return FALSE;
++
++	const size_t size = (wideLength + 1) * sizeof(WCHAR);
++	const BOOL rc = (size <= INT32_MAX) && (SSL_write(rdg->scSsl, wide, (int)size) == (int)size);
++	free(wide);
++	if (!rc)
++	{
++		rdg_sc_log_openssl_errors(rdg, "smart card authentication channel binding token");
++		return FALSE;
++	}
++	return rdg_sc_send_pending(rdg);
++}
++
++WINPR_ATTR_NODISCARD
++static BOOL rdg_sc_handshake_complete(rdpRdg* rdg)
++{
++	WLog_Print(rdg->log, WLOG_DEBUG, "smart card authentication TLS established: %s",
++	           SSL_get_cipher_name(rdg->scSsl));
++
++	if (!rdg_sc_check_peer(rdg))
++		return FALSE;
++
++	return rdg_sc_send_cb_token(rdg);
++}
++
++WINPR_ATTR_NODISCARD
++static BOOL rdg_sc_continue(rdpRdg* rdg)
++{
++	if (!rdg->scHandshakeDone)
++	{
++		const int rc = SSL_do_handshake(rdg->scSsl);
++		if (rc == 1)
++			rdg->scHandshakeDone = TRUE;
++		else if (SSL_get_error(rdg->scSsl, rc) != SSL_ERROR_WANT_READ)
++		{
++			rdg_sc_log_openssl_errors(rdg, "smart card authentication TLS handshake");
++			return FALSE;
++		}
++	}
++
++	if (!rdg_sc_send_pending(rdg))
++		return FALSE;
++
++	if (rdg->scHandshakeDone)
++		return rdg_sc_handshake_complete(rdg);
++	return TRUE;
++}
++
+ WINPR_ATTR_NODISCARD
+ static BOOL rdg_send_tunnel_request(rdpRdg* rdg)
+ {
+@@ -880,6 +1170,16 @@ static BOOL rdg_process_handshake_response(rdpRdg* rdg, wStream* s)
+ 	if (rdg->extAuth == HTTP_EXTENDED_AUTH_SSPI_NTLM)
+ 		return rdg_send_extauth_sspi(rdg);
+ 
++	if (rdg->extAuth == HTTP_EXTENDED_AUTH_SC)
++	{
++		if ((extendedAuth & HTTP_EXTENDED_AUTH_SC) == 0)
++		{
++			WLog_Print(rdg->log, WLOG_ERROR, "gateway does not offer smart card authentication");
++			return FALSE;
++		}
++		return rdg_sc_init(rdg) && rdg_sc_continue(rdg);
++	}
++
+ 	return rdg_send_tunnel_request(rdg);
+ }
+ 
+@@ -1124,6 +1424,68 @@ static BOOL rdg_process_extauth_sspi(rdpRdg* rdg, wStream* s)
+ 	return FALSE;
+ }
+ 
++WINPR_ATTR_NODISCARD
++static BOOL rdg_process_extauth_sc(rdpRdg* rdg, wStream* s)
++{
++	UINT32 errorCode = 0;
++	UINT16 authBlobLen = 0;
++
++	WINPR_ASSERT(rdg);
++
++	if (!Stream_CheckAndLogRequiredLengthWLog(rdg->log, s, 6))
++		return FALSE;
++
++	Stream_Read_UINT32(s, errorCode);
++	Stream_Read_UINT16(s, authBlobLen);
++
++	if (errorCode != ERROR_SUCCESS)
++	{
++		WLog_Print(rdg->log, WLOG_ERROR, "EXTAUTH_SC failed with error %s",
++		           rpc_error_to_string(errorCode));
++		freerdp_set_last_error_log(rdg->context, FREERDP_ERROR_CONNECT_ACCESS_DENIED);
++		return FALSE;
++	}
++
++	if (!rdg->scSsl)
++		return FALSE;
++
++	if (authBlobLen == 0)
++	{
++		if (!rdg->scHandshakeDone)
++		{
++			WLog_Print(rdg->log, WLOG_ERROR,
++			           "gateway ended smart card authentication before the TLS handshake");
++			return FALSE;
++		}
++
++		WLog_Print(rdg->log, WLOG_DEBUG, "smart card authentication succeeded");
++		rdg_sc_free(rdg);
++		return rdg_send_tunnel_request(rdg);
++	}
++
++	if (!Stream_CheckAndLogRequiredLengthWLog(rdg->log, s, authBlobLen))
++		return FALSE;
++
++	if (BIO_write(rdg->scReadBio, Stream_ConstPointer(s), authBlobLen) != authBlobLen)
++		return FALSE;
++	Stream_Seek(s, authBlobLen);
++
++	if (rdg->scHandshakeDone)
++	{
++		BYTE buffer[1024] = WINPR_C_ARRAY_INIT;
++		int len = 0;
++
++		while ((len = SSL_read(rdg->scSsl, buffer, sizeof(buffer))) > 0)
++		{
++			WLog_Print(rdg->log, WLOG_DEBUG, "smart card authentication data from gateway:");
++			winpr_HexLogDump(rdg->log, WLOG_DEBUG, buffer, (size_t)len);
++		}
++		return TRUE;
++	}
++
++	return rdg_sc_continue(rdg);
++}
++
+ WINPR_ATTR_NODISCARD
+ static BOOL rdg_process_channel_response_optional(rdpRdg* rdg, wStream* s, UINT16 fieldsPresent)
+ {
+@@ -1240,7 +1602,10 @@ static BOOL rdg_process_packet(rdpRdg* rdg, wStream* s)
+ 			break;
+ 
+ 		case PKT_TYPE_EXTENDED_AUTH_MSG:
+-			status = rdg_process_extauth_sspi(rdg, s);
++			if (rdg->extAuth == HTTP_EXTENDED_AUTH_SC)
++				status = rdg_process_extauth_sc(rdg, s);
++			else
++				status = rdg_process_extauth_sspi(rdg, s);
+ 			break;
+ 
+ 		default:
+@@ -2296,6 +2661,9 @@ rdpRdg* rdg_new(rdpContext* context)
+ 	rdg->extAuth = (settings->GatewayHttpExtAuthSspiNtlm ? HTTP_EXTENDED_AUTH_SSPI_NTLM
+ 	                                                     : HTTP_EXTENDED_AUTH_NONE);
+ 
++	if (freerdp_settings_get_bool(settings, FreeRDP_GatewayHttpExtAuthSmartcard))
++		rdg->extAuth = HTTP_EXTENDED_AUTH_SC;
++
+ 	if (settings->GatewayAccessToken)
+ 		rdg->extAuth = HTTP_EXTENDED_AUTH_PAA;
+ 
+@@ -2350,6 +2718,13 @@ rdpRdg* rdg_new(rdpContext* context)
+ 
+ 				break;
+ 
++			case HTTP_EXTENDED_AUTH_SC:
++				if (!http_context_set_rdg_auth_scheme(rdg->http, "SMARTCARD") ||
++				    !rdg_sc_set_user_id(rdg))
++					goto rdg_alloc_error;
++
++				break;
++
+ 			default:
+ 				WLog_Print(rdg->log, WLOG_DEBUG,
+ 				           "RDG extended authentication method %d not supported", rdg->extAuth);
+@@ -2396,6 +2771,7 @@ void rdg_free(rdpRdg* rdg)
+ 	DeleteCriticalSection(&rdg->writeSection);
+ 
+ 	smartcardCertInfo_Free(rdg->smartcard);
++	rdg_sc_free(rdg);
+ 
+ 	websocket_context_free(rdg->transferEncoding.websocket);
+ 
+diff --git a/libfreerdp/core/test/settings_property_lists.h b/libfreerdp/core/test/settings_property_lists.h
+index 7505b68..b43d897 100644
+--- a/libfreerdp/core/test/settings_property_lists.h
++++ b/libfreerdp/core/test/settings_property_lists.h
+@@ -68,6 +68,7 @@ static const size_t bool_list_indices[] = {
+ 	FreeRDP_GatewayAvdUseTenantid,
+ 	FreeRDP_GatewayBypassLocal,
+ 	FreeRDP_GatewayEnabled,
++	FreeRDP_GatewayHttpExtAuthSmartcard,
+ 	FreeRDP_GatewayHttpExtAuthSspiNtlm,
+ 	FreeRDP_GatewayHttpTransport,
+ 	FreeRDP_GatewayHttpUseWebsockets,
+@@ -427,6 +428,8 @@ static const size_t string_list_indices[] = {
+ 	FreeRDP_GatewayHttpReferer,
+ 	FreeRDP_GatewayHttpUserAgent,
+ 	FreeRDP_GatewayPassword,
++	FreeRDP_GatewaySmartcardCertificate,
++	FreeRDP_GatewaySmartcardPrivateKey,
+ 	FreeRDP_GatewayUrl,
+ 	FreeRDP_GatewayUsername,
+ 	FreeRDP_HomePath,
+@@ -526,3 +529,4 @@ static const size_t pointer_list_indices[] = {
+ };
+ 
+ #endif /* TEST_SETTINGS_PROPERTY_LISTS */
++
+diff --git a/libfreerdp/crypto/certificate.c b/libfreerdp/crypto/certificate.c
+index 37b38e1..0109970 100644
+--- a/libfreerdp/crypto/certificate.c
++++ b/libfreerdp/crypto/certificate.c
+@@ -1732,6 +1732,12 @@ void freerdp_certificate_free_ip_names(size_t count, size_t* lengths, char** nam
+ 	x509_utils_ip_names_free(count, lengths, names);
+ }
+ 
++const char* freerdp_certificate_get_signature_digest_name(const rdpCertificate* cert)
++{
++	WINPR_ASSERT(cert);
++	return x509_utils_get_signature_digest_name(cert->x509);
++}
++
+ char* freerdp_certificate_get_hash(const rdpCertificate* cert, const char* hash, size_t* plength)
+ {
+ 	WINPR_ASSERT(cert);
+diff --git a/libfreerdp/crypto/certificate.h b/libfreerdp/crypto/certificate.h
+index e732e44..d1cad94 100644
+--- a/libfreerdp/crypto/certificate.h
++++ b/libfreerdp/crypto/certificate.h
+@@ -66,6 +66,10 @@ FREERDP_LOCAL const rdpCertInfo* freerdp_certificate_get_info(const rdpCertifica
+ WINPR_ATTR_NODISCARD
+ FREERDP_LOCAL X509* freerdp_certificate_get_x509(rdpCertificate* certificate);
+ 
++WINPR_ATTR_NODISCARD
++FREERDP_LOCAL const char*
++freerdp_certificate_get_signature_digest_name(const rdpCertificate* certificate);
++
+ WINPR_ATTR_NODISCARD
+ FREERDP_LOCAL size_t freerdp_certificate_get_chain_len(rdpCertificate* certificate);
+ 
+diff --git a/libfreerdp/crypto/tls.c b/libfreerdp/crypto/tls.c
+index ab2991a..75c4fb7 100644
+--- a/libfreerdp/crypto/tls.c
++++ b/libfreerdp/crypto/tls.c
+@@ -787,11 +787,18 @@ static SecPkgContext_Bindings* tls_get_channel_bindings(const rdpCertificate* ce
+ 	char* CertificateHash = nullptr;
+ 	if (alg == WINPR_MD_NONE)
+ 	{
+-		/* Ed25519, Ed448, ML-DSA, SLH-DSA: no hash in the signature algorithm */
+-		const X509* x509 =
+-		    freerdp_certificate_get_x509(WINPR_CAST_CONST_PTR_AWAY(cert, rdpCertificate*));
+-		CertificateHash =
+-		    (char*)x509_utils_get_hashless_signature_hash(x509, &CertificateHashLength);
++		/* digest without a WinPR type, e.g. GOST R 34.11-2012 */
++		const char* name = freerdp_certificate_get_signature_digest_name(cert);
++		if (name)
++			CertificateHash = freerdp_certificate_get_hash(cert, name, &CertificateHashLength);
++		else
++		{
++			/* Ed25519, Ed448, ML-DSA, SLH-DSA: no hash in the signature algorithm */
++			const X509* x509 =
++			    freerdp_certificate_get_x509(WINPR_CAST_CONST_PTR_AWAY(cert, rdpCertificate*));
++			CertificateHash =
++			    (char*)x509_utils_get_hashless_signature_hash(x509, &CertificateHashLength);
++		}
+ 	}
+ 	else
+ 	{
+diff --git a/libfreerdp/crypto/x509_utils.c b/libfreerdp/crypto/x509_utils.c
+index 0a4cc4e..2fcfd6f 100644
+--- a/libfreerdp/crypto/x509_utils.c
++++ b/libfreerdp/crypto/x509_utils.c
+@@ -1207,6 +1207,19 @@ WINPR_MD_TYPE x509_utils_get_signature_alg(const X509* xcert)
+ 	return hash_nid_to_winpr(hash_nid);
+ }
+ 
++const char* x509_utils_get_signature_digest_name(const X509* xcert)
++{
++	WINPR_ASSERT(xcert);
++
++	int hash_nid = 0;
++	if (OBJ_find_sigid_algs(X509_get_signature_nid(xcert), &hash_nid, nullptr) != 1)
++		return nullptr;
++	if (hash_nid == NID_undef)
++		return nullptr;
++
++	return OBJ_nid2sn(hash_nid);
++}
++
+ char* x509_utils_get_common_name(const X509* xcert, size_t* plength)
+ {
+ 	const X509_NAME* subject_name = X509_get_subject_name(xcert);
+diff --git a/libfreerdp/crypto/x509_utils.h b/libfreerdp/crypto/x509_utils.h
+index 60add6b..62aa90b 100644
+--- a/libfreerdp/crypto/x509_utils.h
++++ b/libfreerdp/crypto/x509_utils.h
+@@ -36,6 +36,12 @@ extern "C"
+ 	WINPR_ATTR_NODISCARD
+ 	FREERDP_LOCAL WINPR_MD_TYPE x509_utils_get_signature_alg(const X509* xcert);
+ 
++	/** \brief OpenSSL short name of the certificate signature digest, e.g. for digests
++	 *  WinPR has no WINPR_MD_TYPE for (GOST R 34.11-2012). nullptr if unknown.
++	 */
++	WINPR_ATTR_NODISCARD
++	FREERDP_LOCAL const char* x509_utils_get_signature_digest_name(const X509* xcert);
++
+ 	WINPR_ATTR_MALLOC(free, 1)
+ 	FREERDP_LOCAL BYTE* x509_utils_get_hash(const X509* xcert, const char* hash, size_t* length);
+ 

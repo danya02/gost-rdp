@@ -1,0 +1,80 @@
+#!/bin/bash
+# Connect to a work PC through a GOST TLS RD Gateway with a GOST client certificate.
+#
+# Usage: gost-rdp [xfreerdp args...]
+#        gost-rdp setup [options]      create or update the profile
+# Config: ${XDG_CONFIG_HOME:-~/.config}/gost-rdp/config (see /opt/gost-rdp/share/config.example),
+#         or the file named by GOST_RDP_CONFIG.
+set -euo pipefail
+
+if [[ ${1-} == setup ]]; then
+	shift
+	exec gost-rdp-setup "$@"
+fi
+
+PREFIX=/opt/gost-rdp
+CONFIG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/gost-rdp
+CONFIG=${GOST_RDP_CONFIG:-$CONFIG_DIR/config}
+
+# Defaults, overridden by the config file
+HOST=
+USER_NAME=
+DOMAIN=
+GATEWAY=
+CERT=$CONFIG_DIR/client.crt
+KEY=$CONFIG_DIR/client.key
+HOST_FINGERPRINT=
+KERBEROS=no
+CLIENT=xfreerdp
+EXTRA_ARGS=()
+
+die() { echo "gost-rdp: $*" >&2; exit 1; }
+
+[[ -r $CONFIG ]] || die "no config at $CONFIG (run: gost-rdp setup)"
+# shellcheck source=/dev/null
+. "$CONFIG"
+
+[[ -n $HOST && -n $USER_NAME ]] || die "set HOST and USER_NAME in $CONFIG (or run: gost-rdp setup)"
+[[ -n $GATEWAY ]] || die "no GATEWAY in $CONFIG (run: gost-rdp setup)"
+[[ -r $CERT && -r $KEY ]] || die "client certificate/key not found ($CERT, $KEY); run: gost-rdp setup --pfx FILE"
+
+# FreeRDP honours HTTP(S)_PROXY; the gateway is reached directly.
+unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY
+# GOST TLS via gost-engine; the CAs added by gost-rdp setup are trusted in addition to the system store.
+export OPENSSL_CONF=$PREFIX/etc/openssl-gost.cnf
+export SSL_CERT_DIR=$CONFIG_DIR/certs:/etc/ssl/certs
+
+args=(
+	"/v:$HOST"
+	"/gateway:g:$GATEWAY,type:http,extauth-sc,sc-cert:$CERT,sc-key:$KEY"
+	# GOST suites are only offered at security level 0.
+	/tls:seclevel:0
+	/tls:ciphers:GOST2012-KUZNYECHIK-KUZNYECHIKOMAC:DEFAULT
+	# Some RDP hosts drop OpenSSL's TLS 1.3 ClientHello inside the tunnel.
+	/tls:enforce:1.2
+	"/u:$USER_NAME"
+	# remote desktop follows the window size; sound plays here instead of a fake device
+	/dynamic-resolution
+	/sound
+	/auto-reconnect
+)
+[[ -z $DOMAIN ]] || args+=("/d:$DOMAIN")
+# No KDC is reachable from outside, so Kerberos only delays the NTLM fallback.
+[[ $KERBEROS == yes ]] || args+=('/auth-pkg-list:!kerberos,!u2u')
+[[ -z $HOST_FINGERPRINT ]] || args+=("/cert:deny,fingerprint:$HOST_FINGERPRINT")
+
+# Password from the Secret Service if stored there, otherwise xfreerdp prompts for it.
+if command -v secret-tool >/dev/null &&
+	password=$(secret-tool lookup rdp-user "${DOMAIN:+$DOMAIN\\}$USER_NAME" 2>/dev/null); then
+	args+=("/p:$password")
+	unset password
+fi
+
+args+=("${EXTRA_ARGS[@]}" "$@")
+for a in "${args[@]}"; do
+	[[ $a != *$'\n'* ]] || die "arguments must not contain newlines"
+done
+
+# Arguments go through a pipe instead of argv so the password isn't visible in ps;
+# stdin stays free for xfreerdp's certificate prompt.
+exec "$PREFIX/bin/$CLIENT" /args-from:fd:3 3< <(printf '%s\n' "${args[@]}")

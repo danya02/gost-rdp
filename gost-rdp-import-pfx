@@ -1,0 +1,34 @@
+#!/bin/bash
+# Convert a CryptoPro PFX export (GOST R 34.10-2012 key) into the PEM certificate and
+# unencrypted private key that gost-rdp uses.
+#
+# Usage: gost-rdp-import-pfx file.pfx [destdir]   (destdir defaults to ~/.config/gost-rdp)
+# The key is written without a passphrase (mode 600); keep it on an encrypted disk.
+set -euo pipefail
+
+PREFIX=/opt/gost-rdp
+pfx=${1:?usage: gost-rdp-import-pfx file.pfx [destdir]}
+dest=${2:-${XDG_CONFIG_HOME:-$HOME/.config}/gost-rdp}
+
+# gostprov decodes CryptoPro's shrouded key bags.
+export OPENSSL_CONF=$PREFIX/etc/openssl-gostprov.cnf
+umask 077
+mkdir -p "$dest"
+for f in "$dest/client.key" "$dest/client.crt"; do
+	[[ ! -e $f ]] || { echo "$f exists, remove it first" >&2; exit 1; }
+done
+
+read -rsp 'PFX password: ' password
+echo
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# Not the openssl command: that is OpenSSL 4 now, gostprov needs OpenSSL 3.
+# The helper also checks that the key matches the certificate.
+"$PREFIX/bin/gost-pfx2pem" "$pfx" "$tmp/client.key" "$tmp/client.crt" <<<"$password"
+unset password
+
+mv "$tmp/client.key" "$tmp/client.crt" "$dest/"
+openssl x509 -in "$dest/client.crt" -noout -subject -enddate -ext subjectAltName
+echo "wrote $dest/client.crt and $dest/client.key"

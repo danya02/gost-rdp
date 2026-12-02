@@ -1,0 +1,15 @@
+# OPENSSL_CONF for gost-rdp-import-pfx: gost provider (reads CryptoPro PFX key bags)
+openssl_conf = openssl_def
+[openssl_def]
+providers = provider_section
+[provider_section]
+default = default_sect
+legacy = legacy_sect
+gostprov = gostprov_sect
+[default_sect]
+activate = 1
+[legacy_sect]
+activate = 1
+[gostprov_sect]
+module = /opt/gost-rdp/lib/gost/gostprov.so
+activate = 1

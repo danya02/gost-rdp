@@ -1,0 +1,10 @@
+/freerdp/
+/gost-engine/
+/libprov/
+/src/
+/pkg/
+*.pkg.tar.zst
+*.log
+*.pfx
+*.key
+*.crt

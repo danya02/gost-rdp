@@ -3,7 +3,7 @@
 
 pkgname=gost-rdp
 pkgver=0.3.0
-pkgrel=1
+pkgrel=2
 _freerdpver=3.34.1
 _gostcommit=af2b7e69e855572202420ffc36bae06ccd70796b  # gost-engine v3.0.5-2
 _libprovcommit=d5d381f71c90fe0c91f861784b715b189554f1f2  # its libprov submodule
@@ -117,9 +117,12 @@ build() {
   gcc $CPPFLAGS $CFLAGS -Wall gost-pfx2pem.c -o gost-pfx2pem $LDFLAGS \
     -L/usr/lib/openssl-3 -lcrypto
 
+  # SKIP_RPATH: the modules are not installed by cmake, so they would keep the build RUNPATH
+  # "/usr/lib/openssl-3:", whose empty entry means the current directory
   cmake -S gost-engine -B build-gost -G Ninja -W no-dev \
     -D CMAKE_BUILD_TYPE=Release \
     "${openssl3[@]}" \
+    -D CMAKE_SKIP_RPATH=ON \
     -D OPENSSL_ENGINES_DIR=/opt/gost-rdp/lib/gost
   cmake --build build-gost --target gost_engine gost_prov
 

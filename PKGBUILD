@@ -2,8 +2,8 @@
 # Installs into /opt/gost-rdp next to the system freerdp; launcher /usr/bin/gost-rdp.
 
 pkgname=gost-rdp
-pkgver=0.3.0
-pkgrel=2
+pkgver=0.3.1
+pkgrel=1
 _freerdpver=3.34.1
 _gostcommit=af2b7e69e855572202420ffc36bae06ccd70796b  # gost-engine v3.0.5-2
 _libprovcommit=d5d381f71c90fe0c91f861784b715b189554f1f2  # its libprov submodule

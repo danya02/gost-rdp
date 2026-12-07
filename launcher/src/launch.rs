@@ -1,0 +1,136 @@
+//! Starting xfreerdp. Key material from a token goes through memfds (anonymous memory files):
+//! FreeRDP opens them as /dev/fd/N, which re-opens the memory file, so a reconnect can load the
+//! key again, and nothing ever has a name on a filesystem.
+
+use anyhow::{bail, Context, Result};
+use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, SealFlags};
+use std::fs::File;
+use std::io::{Seek, Write};
+use std::os::fd::{IntoRawFd, OwnedFd};
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::Command;
+use zeroize::Zeroizing;
+
+use crate::profile::{Config, Profile};
+
+pub fn prefix() -> PathBuf {
+	std::env::var_os("GOST_RDP_PREFIX").map(PathBuf::from).unwrap_or_else(|| "/opt/gost-rdp".into())
+}
+
+/// A sealed, read-only-from-now-on memory file that xfreerdp inherits. Returns its fd number.
+fn memfd(name: &str, data: &[u8]) -> Result<i32> {
+	// no CLOEXEC: the fd has to survive exec
+	let fd: OwnedFd = memfd_create(name, MemfdFlags::ALLOW_SEALING).context("memfd_create")?;
+	let mut f = File::from(fd);
+	f.write_all(data)?;
+	f.rewind()?;
+	fcntl_add_seals(&f, SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL)
+		.context("sealing a memfd")?;
+	Ok(f.into_raw_fd())
+}
+
+pub enum Credentials {
+	Files { cert: PathBuf, key: PathBuf },
+	Memory { cert_pem: Zeroizing<String>, key_pem: Zeroizing<String> },
+}
+
+fn lookup_password(account: &str) -> Option<Zeroizing<String>> {
+	let out = Command::new("secret-tool")
+		.args(["lookup", "rdp-user", account])
+		.stdin(std::process::Stdio::null())
+		.stderr(std::process::Stdio::null())
+		.output()
+		.ok()?;
+	let pw = Zeroizing::new(String::from_utf8(out.stdout).ok()?);
+	(out.status.success() && !pw.is_empty()).then_some(pw)
+}
+
+pub fn exec(cfg: &Config, p: &Profile, creds: Credentials, cli_args: &[String]) -> Result<std::convert::Infallible> {
+	let (cert, key) = match creds {
+		Credentials::Files { cert, key } => {
+			for f in [&cert, &key] {
+				File::open(f).with_context(|| format!("cannot read {}", f.display()))?;
+			}
+			(cert.display().to_string(), key.display().to_string())
+		}
+		Credentials::Memory { cert_pem, key_pem } => (
+			format!("/dev/fd/{}", memfd("gost-rdp-cert", cert_pem.as_bytes())?),
+			format!("/dev/fd/{}", memfd("gost-rdp-key", key_pem.as_bytes())?),
+		),
+	};
+	if cert.contains(',') || key.contains(',') {
+		bail!("certificate and key paths must not contain commas");
+	}
+	let mut args: Vec<Zeroizing<String>> = vec![
+		format!("/v:{}", p.host),
+		format!("/gateway:g:{},type:http,extauth-sc,sc-cert:{cert},sc-key:{key}", p.gateway),
+		// GOST suites are only offered at security level 0.
+		"/tls:seclevel:0".into(),
+		"/tls:ciphers:GOST2012-KUZNYECHIK-KUZNYECHIKOMAC:DEFAULT".into(),
+		// Some RDP hosts drop OpenSSL's TLS 1.3 ClientHello inside the tunnel.
+		"/tls:enforce:1.2".into(),
+		format!("/u:{}", p.user),
+		// remote desktop follows the window size; sound plays here instead of a fake device
+		"/dynamic-resolution".into(),
+		"/sound".into(),
+		"/auto-reconnect".into(),
+	]
+	.into_iter()
+	.map(Zeroizing::new)
+	.collect();
+	let mut push = |s: String| args.push(Zeroizing::new(s));
+	if !p.domain.is_empty() {
+		push(format!("/d:{}", p.domain));
+	}
+	// No KDC is reachable from outside, so Kerberos only delays the NTLM fallback.
+	if !p.kerberos {
+		push("/auth-pkg-list:!kerberos,!u2u".into());
+	}
+	if let Some(fp) = &p.host_fingerprint {
+		push(format!("/cert:deny,fingerprint:{fp}"));
+	}
+	if let Some(pw) = lookup_password(&p.account()) {
+		push(format!("/p:{}", &*pw));
+	}
+	for a in p.extra_args.iter().chain(cli_args) {
+		push(a.clone());
+	}
+	if args.iter().any(|a| a.contains('\n')) {
+		bail!("arguments must not contain newlines");
+	}
+	// Arguments go through an fd instead of argv so the password isn't visible in ps.
+	let mut list = Zeroizing::new(String::new());
+	for a in &args {
+		list.push_str(a);
+		list.push('\n');
+	}
+	let args_fd = memfd("gost-rdp-args", list.as_bytes())?;
+
+	let client = prefix().join("bin").join(&p.client);
+	let mut certs_path = cfg.certs_dir().into_os_string();
+	certs_path.push(":/etc/ssl/certs");
+	let mut cmd = Command::new(&client);
+	cmd.arg(format!("/args-from:fd:{args_fd}"))
+		// GOST TLS via gost-engine; the CAs added by gost-rdp setup are trusted in addition to the system store.
+		.env("OPENSSL_CONF", prefix().join("etc/openssl-gost.cnf"))
+		.env("SSL_CERT_DIR", certs_path);
+	// FreeRDP honours HTTP(S)_PROXY; the gateway is reached directly.
+	for v in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"] {
+		cmd.env_remove(v);
+	}
+	let err = cmd.exec();
+	Err(err).with_context(|| format!("cannot run {}", client.display()))
+}
+
+#[cfg(test)]
+mod tests {
+	#[test]
+	fn memfd_reopens_from_start() {
+		let fd = super::memfd("t", b"hello").unwrap();
+		for _ in 0..2 {
+			assert_eq!(std::fs::read(format!("/proc/self/fd/{fd}")).unwrap(), b"hello");
+		}
+		assert!(std::fs::OpenOptions::new().write(true).open(format!("/proc/self/fd/{fd}")).and_then(|mut f| std::io::Write::write_all(&mut f, b"x")).is_err());
+	}
+}

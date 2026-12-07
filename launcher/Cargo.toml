@@ -1,0 +1,24 @@
+[package]
+name = "gost-rdp"
+version = "0.4.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Launcher for FreeRDP with GOST RD Gateway smart card auth: profiles, setup wizard, Rutoken S keys"
+publish = false
+
+[dependencies]
+anyhow = "1"
+inquire = "0.7"
+pcsc = "2"
+streebog = "0.10"
+magma = "0.9"
+num-bigint = "0.4"
+rustix = { version = "1", features = ["fs", "process", "pipe"] }
+x509-cert = { version = "0.2", features = ["pem"] }
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+zeroize = "1"
+
+[profile.release]
+strip = true

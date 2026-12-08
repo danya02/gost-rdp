@@ -43,6 +43,10 @@ pub fn confirm(msg: &str, default: bool) -> Result<bool> {
 	Confirm::new(msg).with_default(default).prompt().map_err(cancelled)
 }
 
+pub fn confirm_help(msg: &str, default: bool, help: &str) -> Result<bool> {
+	Confirm::new(msg).with_default(default).with_help_message(help).prompt().map_err(cancelled)
+}
+
 pub fn select<T: std::fmt::Display>(msg: &str, options: Vec<T>) -> Result<T> {
 	Select::new(msg, options).prompt().map_err(cancelled)
 }

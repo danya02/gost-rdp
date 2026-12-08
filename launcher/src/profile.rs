@@ -24,9 +24,14 @@ pub struct Profile {
 	/// Try Kerberos before NTLM (only useful where a KDC is reachable)
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub kerberos: bool,
-	/// xfreerdp (X11/XWayland) or sdl-freerdp (SDL3, native Wayland)
+	/// xfreerdp (X11/XWayland) or sdl-freerdp (SDL3, native Wayland). Setup's Windows-key
+	/// question sets it together with grab_keyboard.
 	#[serde(default = "default_client")]
 	pub client: String,
+	/// false: never grab the keyboard (-grab-keyboard), so the desktop keeps its shortcuts.
+	/// true: the client's default, which grabs where it can (see setup.rs, step 4).
+	#[serde(default = "yes", skip_serializing_if = "is_true")]
+	pub grab_keyboard: bool,
 	/// More xfreerdp options for every connection
 	#[serde(default)]
 	pub extra_args: Vec<String>,
@@ -35,6 +40,14 @@ pub struct Profile {
 
 fn default_client() -> String {
 	"xfreerdp".into()
+}
+
+fn yes() -> bool {
+	true
+}
+
+fn is_true(b: &bool) -> bool {
+	*b
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -69,6 +82,11 @@ const HEADER: &str = "\
 # gost-rdp profile. Change it with `gost-rdp setup --profile NAME` or edit it here.
 # extra_args takes more xfreerdp options, e.g.
 #   extra_args = [\"/microphone\", \"/drive:Downloads,/home/me/Downloads\", \"/multimon\"]
+# Setup's \"Send Windows-key shortcuts to the work PC?\" sets client and grab_keyboard:
+#   yes: client = \"sdl-freerdp\", which grabs the keyboard while the pointer is over the session,
+#        so shortcuts your desktop uses itself (Win+1…9, …) go to the PC; Right Shift+G toggles it
+#   no:  client = \"xfreerdp\" and grab_keyboard = false, so your desktop keeps them
+# xfreerdp without grab_keyboard = false grabs too, but only on X11 and some Wayland desktops.
 ";
 
 impl Config {
@@ -214,6 +232,7 @@ impl Config {
 			host_fingerprint: Some(v[6].clone()).filter(|s| !s.is_empty()),
 			kerberos: v[7] == "yes",
 			client: v[8].clone(),
+			grab_keyboard: true,
 			extra_args: v[9..].iter().filter(|s| !s.is_empty()).cloned().collect(),
 		};
 		self.save("default", &profile)?;

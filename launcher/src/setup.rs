@@ -27,9 +27,14 @@ pub struct Opts {
 	pub host: Option<String>,
 	pub user: Option<String>,
 	pub domain: Option<String>,
+	/// Answer to "Send Windows-key shortcuts to the work PC?"
+	pub windows_keys: Option<bool>,
 	/// Use this token container (from the connect flow) without asking.
 	pub token: Option<(TokenContainer, CertInfo)>,
 }
+
+/// The FreeRDP clients the package ships in /opt/gost-rdp/bin.
+const CLIENTS: [&str; 2] = ["xfreerdp", "sdl-freerdp"];
 
 enum CertChoice {
 	Token(TokenContainer, CertInfo),
@@ -162,7 +167,36 @@ pub fn run(cfg: &Config, mut o: Opts) -> Result<String> {
 		None => need(ex(|p| &p.host), "the work PC (--host)")?,
 	};
 
-	// 4. Profile name
+	// 4. Windows-key shortcuts. The question is about behaviour; the answer sets the FreeRDP client
+	// and whether it may grab the keyboard. A grab makes the desktop stop handling its own shortcuts
+	// while the pointer is over the session, so the ones it uses itself (in tiling compositors
+	// often Win+1…9) reach Windows. Keys the desktop doesn't use reach Windows either way.
+	// - yes: sdl-freerdp, which can grab everywhere: XGrabKeyboard on X11, the
+	//   keyboard-shortcuts-inhibit protocol on Wayland. Right Shift+G toggles the grab, and moving
+	//   the pointer out of the window releases it.
+	// - no: xfreerdp with -grab-keyboard. Without that flag xfreerdp grabs on X11 and on Wayland
+	//   desktops that let XWayland grab (e.g. GNOME), but not on others (e.g. Hyprland), so the client
+	//   alone wouldn't make the answer true everywhere.
+	// A profile edited to use some other client is left alone.
+	let (old_client, old_grab) = existing.as_ref().map_or(("xfreerdp".to_string(), false), |p| (p.client.clone(), p.grab_keyboard));
+	let send_keys = match o.windows_keys.take() {
+		Some(v) => Some(v),
+		None if !CLIENTS.contains(&old_client.as_str()) => None,
+		None if interactive => Some(prompt::confirm_help(
+			"Send Windows-key shortcuts (Win+1…9, Win+E, …) to the work PC?",
+			old_client == "sdl-freerdp" && old_grab,
+			"matters for shortcuts your desktop uses itself; yes pauses them while the pointer is over \
+			 the session, and Right Shift+G switches that on and off (e.g. in fullscreen)",
+		)?),
+		None => None,
+	};
+	let (client, grab_keyboard) = match send_keys {
+		Some(true) => ("sdl-freerdp".to_string(), true),
+		Some(false) => ("xfreerdp".to_string(), false),
+		None => (old_client, old_grab),
+	};
+
+	// 5. Profile name
 	let name = match o.profile.take() {
 		Some(n) => n,
 		None => {
@@ -196,7 +230,8 @@ pub fn run(cfg: &Config, mut o: Opts) -> Result<String> {
 		cert: cert_source,
 		host_fingerprint: existing.as_ref().and_then(|p| p.host_fingerprint.clone()),
 		kerberos: existing.as_ref().is_some_and(|p| p.kerberos),
-		client: existing.as_ref().map(|p| p.client.clone()).unwrap_or_else(|| "xfreerdp".into()),
+		client,
+		grab_keyboard,
 		extra_args: existing.as_ref().map(|p| p.extra_args.clone()).unwrap_or_default(),
 	};
 	let path = cfg.save(&name, &profile)?;
@@ -208,7 +243,7 @@ pub fn run(cfg: &Config, mut o: Opts) -> Result<String> {
 		);
 	}
 
-	// 5. Password
+	// 6. Password
 	if interactive {
 		store_password(&profile.account())?;
 	}

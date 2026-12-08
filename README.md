@@ -143,8 +143,11 @@ domain = "EXAMPLE"
 host_fingerprint = "sha256:c0:34:47:..."
 # Try Kerberos before NTLM (only useful where a KDC is reachable)
 kerberos = false
-# xfreerdp (X11/XWayland) or sdl-freerdp (SDL3, native Wayland)
+# xfreerdp (X11/XWayland) or sdl-freerdp (SDL3, native Wayland); set with grab_keyboard by
+# setup's Windows-key question, see "Daily use"
 client = "xfreerdp"
+# Never grab the keyboard, so the desktop keeps its shortcuts (omitted: the client's default)
+grab_keyboard = false
 # More xfreerdp options for every connection, see "Daily use"
 extra_args = ["/microphone", "/drive:Downloads,/home/ivanov/Downloads"]
 
@@ -226,8 +229,25 @@ For options you want on every connection, set `extra_args` in the profile, for e
 | `/f`, `/multimon` | fullscreen, all monitors |
 | `/scale-desktop:150` | HiDPI scaling inside the session |
 
-`client = "sdl-freerdp"` in the profile switches to the SDL3 client (native Wayland). The
-xfreerdp default runs through XWayland.
+**Windows-key shortcuts.** Setup asks *"Send Windows-key shortcuts (Win+1…9, Win+E, …) to the
+work PC?"*. This only matters for shortcuts your desktop uses itself, such as Win+1…9 for
+workspaces in tiling compositors; keys it doesn't use reach Windows either way.
+
+- **Yes** sets `client = "sdl-freerdp"`. The SDL3 client grabs the keyboard while the pointer is
+  over the session (on Wayland through the shortcuts-inhibit protocol; some desktops, e.g.
+  GNOME, ask you to allow it first), so your desktop's shortcuts pause and Windows gets them.
+  **Right Shift+G** switches the grab off and on (useful in fullscreen, where the pointer can't
+  leave the window), and moving the pointer out of the window releases it. Nothing on screen
+  shows the grab state.
+- **No** sets `client = "xfreerdp"` and `grab_keyboard = false` (the `-grab-keyboard` option),
+  so your desktop keeps its shortcuts. Without that line xfreerdp grabs as well, but only on X11
+  and on Wayland desktops that let XWayland grab (e.g. GNOME, not Hyprland).
+
+To change the answer later, run `gost-rdp setup` again (with `--profile NAME` if you have
+several); it starts from the current answers, so Enter keeps everything else.
+
+To keep one desktop shortcut working during the grab, mark it in your compositor, e.g. in
+Hyprland's Lua config `hl.bind(mainMod .. " + X", hl.dsp.window.close(), { dont_inhibit = true })`.
 
 For network quality, open `perfmon` in the session and add *RemoteFX Network → Current TCP
 RTT* and *RemoteFX Graphics → Output Frames/Second*.

@@ -87,6 +87,9 @@ pub fn exec(cfg: &Config, p: &Profile, creds: Credentials, cli_args: &[String]) 
 	if !p.kerberos {
 		push("/auth-pkg-list:!kerberos,!u2u".into());
 	}
+	if !p.grab_keyboard {
+		push("-grab-keyboard".into());
+	}
 	if let Some(fp) = &p.host_fingerprint {
 		push(format!("/cert:deny,fingerprint:{fp}"));
 	}

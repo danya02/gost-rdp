@@ -37,6 +37,8 @@ Setup options (each skips its question):
   --host NAME       work PC, as in mstsc
   --user NAME       Windows login, without the domain
   --domain NAME     domain
+  --windows-keys yes|no   send Windows-key shortcuts (Win+1…9, …) to the PC
+Run setup again to change a profile; it starts from the current answers.
 Profiles are in $XDG_CONFIG_HOME/gost-rdp/profiles/.";
 
 fn main() {
@@ -92,6 +94,13 @@ fn parse_setup(args: &[String]) -> Result<setup::Opts> {
 			"--host" => o.host = Some(value(args, &mut i)?),
 			"--user" => o.user = Some(value(args, &mut i)?),
 			"--domain" => o.domain = Some(value(args, &mut i)?),
+			"--windows-keys" => {
+				o.windows_keys = Some(match value(args, &mut i)?.as_str() {
+					"yes" => true,
+					"no" => false,
+					_ => bail!("--windows-keys takes yes or no"),
+				})
+			}
 			"-h" | "--help" => {
 				println!("{USAGE}");
 				std::process::exit(0);

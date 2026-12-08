@@ -3,7 +3,7 @@
 # launcher/), which also reads keys straight off a Rutoken S.
 
 pkgname=gost-rdp
-pkgver=0.4.0
+pkgver=0.4.1
 pkgrel=1
 _freerdpver=3.34.1
 _gostcommit=af2b7e69e855572202420ffc36bae06ccd70796b  # gost-engine v3.0.5-2

@@ -68,7 +68,7 @@ makedepends=(
 )
 optdepends=(
   'libsecret: read the RDP password from KWallet/gnome-keyring (secret-tool)'
-  'pinentry: PIN dialog for a Rutoken S when started without a terminal'
+  'pinentry: PIN and password dialog when started without a terminal'
   'ifd-rutokens: Rutoken S driver, to use the key on the token'
 )
 options=(!lto)

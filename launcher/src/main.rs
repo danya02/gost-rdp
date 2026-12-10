@@ -38,6 +38,9 @@ Setup options (each skips its question):
   --user NAME       Windows login, without the domain
   --domain NAME     domain
   --windows-keys yes|no   send Windows-key shortcuts (Win+1…9, …) to the PC
+  --ask-password gost-rdp|freerdp   who asks for the Windows password if the keyring
+                    doesn't have it: gost-rdp (terminal, or pinentry without one) or the
+                    FreeRDP client (xfreerdp: terminal; sdl-freerdp: its own login window)
 Run setup again to change a profile; it starts from the current answers.
 Profiles are in $XDG_CONFIG_HOME/gost-rdp/profiles/.";
 
@@ -99,6 +102,13 @@ fn parse_setup(args: &[String]) -> Result<setup::Opts> {
 					"yes" => true,
 					"no" => false,
 					_ => bail!("--windows-keys takes yes or no"),
+				})
+			}
+			"--ask-password" => {
+				o.ask_password = Some(match value(args, &mut i)?.as_str() {
+					"gost-rdp" => profile::AskPassword::GostRdp,
+					"freerdp" => profile::AskPassword::Freerdp,
+					_ => bail!("--ask-password takes gost-rdp or freerdp"),
 				})
 			}
 			"-h" | "--help" => {

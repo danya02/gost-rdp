@@ -32,6 +32,9 @@ pub struct Profile {
 	/// true: the client's default, which grabs where it can (see setup.rs, step 4).
 	#[serde(default = "yes", skip_serializing_if = "is_true")]
 	pub grab_keyboard: bool,
+	/// Who asks for the Windows password when the keyring doesn't have it
+	#[serde(default)]
+	pub ask_password: AskPassword,
 	/// More xfreerdp options for every connection
 	#[serde(default)]
 	pub extra_args: Vec<String>,
@@ -48,6 +51,17 @@ fn yes() -> bool {
 
 fn is_true(b: &bool) -> bool {
 	*b
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+pub enum AskPassword {
+	/// gost-rdp, like the token PIN: in the terminal, or with pinentry without one
+	#[default]
+	#[serde(rename = "gost-rdp")]
+	GostRdp,
+	/// The FreeRDP client: xfreerdp in the terminal, sdl-freerdp in a login window of its own
+	#[serde(rename = "freerdp")]
+	Freerdp,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -87,6 +101,10 @@ const HEADER: &str = "\
 #        so shortcuts your desktop uses itself (Win+1…9, …) go to the PC; Right Shift+G toggles it
 #   no:  client = \"xfreerdp\" and grab_keyboard = false, so your desktop keeps them
 # xfreerdp without grab_keyboard = false grabs too, but only on X11 and some Wayland desktops.
+# ask_password: who asks for the Windows password when the keyring doesn't have it
+#   \"gost-rdp\": gost-rdp, like the token PIN: in the terminal, or with pinentry without one
+#   \"freerdp\":  the client: xfreerdp in the terminal (it can't without one),
+#               sdl-freerdp in a login window of its own
 ";
 
 impl Config {
@@ -233,6 +251,7 @@ impl Config {
 			kerberos: v[7] == "yes",
 			client: v[8].clone(),
 			grab_keyboard: true,
+			ask_password: AskPassword::default(),
 			extra_args: v[9..].iter().filter(|s| !s.is_empty()).cloned().collect(),
 		};
 		self.save("default", &profile)?;

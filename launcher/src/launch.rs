@@ -12,7 +12,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use zeroize::Zeroizing;
 
-use crate::profile::{Config, Profile};
+use crate::profile::{AskPassword, Config, Profile};
+use crate::prompt;
 
 pub fn prefix() -> PathBuf {
 	std::env::var_os("GOST_RDP_PREFIX").map(PathBuf::from).unwrap_or_else(|| "/opt/gost-rdp".into())
@@ -44,6 +45,39 @@ fn lookup_password(account: &str) -> Option<Zeroizing<String>> {
 		.ok()?;
 	let pw = Zeroizing::new(String::from_utf8(out.stdout).ok()?);
 	(out.status.success() && !pw.is_empty()).then_some(pw)
+}
+
+/// Options with which the user gives FreeRDP the password themselves.
+fn gives_password(arg: &str) -> bool {
+	let name = arg.strip_prefix('/').and_then(|a| a.split(':').next());
+	matches!(name, Some("p" | "from-stdin"))
+}
+
+/// The Windows password for /p:, from the keyring or, if the profile says so, asked for here.
+/// None leaves it to the client: it asks itself.
+fn password(p: &Profile, cli_args: &[String]) -> Result<Option<Zeroizing<String>>> {
+	if p.extra_args.iter().chain(cli_args).any(|a| gives_password(a)) {
+		return Ok(None);
+	}
+	if let Some(pw) = lookup_password(&p.account()) {
+		return Ok(Some(pw));
+	}
+	if p.ask_password == AskPassword::Freerdp {
+		return Ok(None);
+	}
+	if !prompt::can_ask_secret() {
+		eprintln!("gost-rdp: no terminal and no pinentry to ask for the Windows password; {} will ask", p.client);
+		return Ok(None);
+	}
+	let desc = format!("Windows password of {} on {}", p.account(), p.host);
+	let mut error = None;
+	loop {
+		match prompt::secret("gost-rdp", &desc, "Password:", error)? {
+			None => bail!("cancelled"),
+			Some(pw) if pw.is_empty() => error = Some("The password is empty."),
+			Some(pw) => return Ok(Some(pw)),
+		}
+	}
 }
 
 pub fn exec(cfg: &Config, p: &Profile, creds: Credentials, cli_args: &[String]) -> Result<std::convert::Infallible> {
@@ -93,7 +127,7 @@ pub fn exec(cfg: &Config, p: &Profile, creds: Credentials, cli_args: &[String]) 
 	if let Some(fp) = &p.host_fingerprint {
 		push(format!("/cert:deny,fingerprint:{fp}"));
 	}
-	if let Some(pw) = lookup_password(&p.account()) {
+	if let Some(pw) = password(p, cli_args)? {
 		push(format!("/p:{}", &*pw));
 	}
 	for a in p.extra_args.iter().chain(cli_args) {
@@ -135,5 +169,15 @@ mod tests {
 			assert_eq!(std::fs::read(format!("/proc/self/fd/{fd}")).unwrap(), b"hello");
 		}
 		assert!(std::fs::OpenOptions::new().write(true).open(format!("/proc/self/fd/{fd}")).and_then(|mut f| std::io::Write::write_all(&mut f, b"x")).is_err());
+	}
+
+	#[test]
+	fn password_options() {
+		for a in ["/p:secret", "/p", "/from-stdin", "/from-stdin:force"] {
+			assert!(super::gives_password(a), "{a}");
+		}
+		for a in ["/pth:abc", "/port:3389", "/f", "-grab-keyboard", "p:x"] {
+			assert!(!super::gives_password(a), "{a}");
+		}
 	}
 }

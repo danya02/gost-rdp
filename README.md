@@ -112,7 +112,8 @@ Then run `gost-rdp` in a terminal. The first time, it asks:
   it. Check it: whoever holds that CA's key can impersonate the gateway.
 - **your Windows login and domain:** the defaults come from the certificate
 - **the work PC**, as in mstsc
-- **a profile name**, and whether to save your Windows password in the keyring (step 5)
+- **a profile name**, and whether to save your Windows password in the keyring (step 5), or
+  else who should ask for it on each connection
 
 Then it connects. Everything can also be given as options, see `gost-rdp setup --help`:
 
@@ -158,9 +159,19 @@ subject = "Иванов Иван Иванович"
 
 ## 5. Store the domain password (optional)
 
-The setup offers this. Without it, xfreerdp asks for your password each time. The work PC
-needs it before the session starts (NLA), also when the certificate is on a token. With it, the password comes from
-your desktop's keyring (Secret Service):
+The setup offers this. The work PC needs the password before the session starts (NLA), also
+when the certificate is on a token. Without the keyring, it is asked for on each connection, by
+whichever of the two the profile's `ask_password` names (setup asks you which):
+
+- `"gost-rdp"` (the default): gost-rdp asks, like it asks for the token PIN: in the terminal, or
+  with `pinentry` when started without one (e.g. from a desktop launcher). Same with either client.
+- `"freerdp"`: the client asks. xfreerdp asks in the terminal and can't without one; sdl-freerdp
+  (what "send Windows-key shortcuts" picks) opens a login window of its own, even in a terminal.
+
+Either way the password is only kept in memory and is not visible in `ps`. With a wrong one,
+neither client asks again: the connection ends and you start it again.
+
+With the keyring, the password comes from your desktop's Secret Service and nothing asks:
 
 ```sh
 secret-tool store --label='RDP EXAMPLE\ivanov' rdp-user 'EXAMPLE\ivanov'
@@ -212,7 +223,8 @@ gost-rdp tokens                # certificates on plugged-in tokens
 Without `--profile`, `gost-rdp` uses the profile of the certificate on the plugged-in token, or
 otherwise your only profile with key files (and asks if there are several). A token with a
 certificate no profile uses yet gets an offer to set one up (or to never ask again about it).
-Started from a desktop launcher without a terminal, the PIN is asked for with `pinentry`.
+Started from a desktop launcher without a terminal, the PIN (and the Windows password, see step 5)
+is asked for with `pinentry`.
 
 Always on: resizing the window resizes the remote desktop (`/dynamic-resolution`), sound
 plays locally (`/sound`), dropped connections reconnect (`/auto-reconnect`), and the clipboard

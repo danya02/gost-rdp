@@ -11,6 +11,12 @@ pub fn interactive() -> bool {
 	std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
+/// Whether `secret` has a way to ask: a terminal, or pinentry.
+pub fn can_ask_secret() -> bool {
+	interactive()
+		|| std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("pinentry").is_file()))
+}
+
 fn cancelled(e: InquireError) -> anyhow::Error {
 	match e {
 		InquireError::OperationCanceled | InquireError::OperationInterrupted => anyhow!("cancelled"),
@@ -49,6 +55,11 @@ pub fn confirm_help(msg: &str, default: bool, help: &str) -> Result<bool> {
 
 pub fn select<T: std::fmt::Display>(msg: &str, options: Vec<T>) -> Result<T> {
 	Select::new(msg, options).prompt().map_err(cancelled)
+}
+
+/// `select` with the cursor starting on options[start].
+pub fn select_from<T: std::fmt::Display>(msg: &str, options: Vec<T>, start: usize, help: &str) -> Result<T> {
+	Select::new(msg, options).with_starting_cursor(start).with_help_message(help).prompt().map_err(cancelled)
 }
 
 /// Asks for a new secret twice (for storing it).

@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 
 use crate::cert::{der_from_pem_or_der, CertInfo};
 use crate::launch::prefix;
-use crate::profile::{check_name, CertSource, Config, Profile};
+use crate::profile::{check_name, AskPassword, CertSource, Config, Profile};
 use crate::prompt;
 use crate::token::{self, TokenContainer};
 
@@ -29,6 +29,8 @@ pub struct Opts {
 	pub domain: Option<String>,
 	/// Answer to "Send Windows-key shortcuts to the work PC?"
 	pub windows_keys: Option<bool>,
+	/// Who asks for the Windows password when the keyring doesn't have it
+	pub ask_password: Option<AskPassword>,
 	/// Use this token container (from the connect flow) without asking.
 	pub token: Option<(TokenContainer, CertInfo)>,
 }
@@ -222,7 +224,7 @@ pub fn run(cfg: &Config, mut o: Opts) -> Result<String> {
 		}
 	};
 
-	let profile = Profile {
+	let mut profile = Profile {
 		gateway,
 		host,
 		user,
@@ -232,6 +234,7 @@ pub fn run(cfg: &Config, mut o: Opts) -> Result<String> {
 		kerberos: existing.as_ref().is_some_and(|p| p.kerberos),
 		client,
 		grab_keyboard,
+		ask_password: o.ask_password.or(existing.as_ref().map(|p| p.ask_password)).unwrap_or_default(),
 		extra_args: existing.as_ref().map(|p| p.extra_args.clone()).unwrap_or_default(),
 	};
 	let path = cfg.save(&name, &profile)?;
@@ -243,11 +246,44 @@ pub fn run(cfg: &Config, mut o: Opts) -> Result<String> {
 		);
 	}
 
-	// 6. Password
-	if interactive {
-		store_password(&profile.account())?;
+	// 6. Password: in the keyring, or who asks for it on each connection
+	if interactive && !store_password(&profile.account())? && o.ask_password.is_none() {
+		let ask = ask_password_question(&profile)?;
+		if ask != profile.ask_password {
+			profile.ask_password = ask;
+			cfg.save(&name, &profile)?;
+		}
 	}
 	Ok(name)
+}
+
+struct AskChoice(AskPassword, String);
+
+impl fmt::Display for AskChoice {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		f.write_str(&self.1)
+	}
+}
+
+/// "Who asks for the password?" The client's way depends on the client the profile uses.
+fn ask_password_question(p: &Profile) -> Result<AskPassword> {
+	let client_way = match p.client.as_str() {
+		"xfreerdp" => "xfreerdp, in the terminal (it can't without one, e.g. from a desktop launcher)".to_string(),
+		"sdl-freerdp" => "sdl-freerdp, in a login window of its own, also in a terminal".to_string(),
+		c => format!("{c} itself"),
+	};
+	let options = vec![
+		AskChoice(AskPassword::GostRdp, "gost-rdp, like the PIN: in the terminal, or in a pinentry window without one".into()),
+		AskChoice(AskPassword::Freerdp, client_way),
+	];
+	let start = options.iter().position(|o| o.0 == p.ask_password).unwrap_or(0);
+	let choice = prompt::select_from(
+		"Who should ask for the Windows password when you connect?",
+		options,
+		start,
+		"ask_password in the profile; either way it is only kept in memory",
+	)?;
+	Ok(choice.0)
 }
 
 fn choose_cert(
@@ -403,11 +439,12 @@ fn add_ca(cfg: &Config, file: &Path, want_sha256: Option<&str>, interactive: boo
 	Ok(())
 }
 
-fn store_password(account: &str) -> Result<()> {
+/// Offers to put the password in the keyring. True if it is there.
+fn store_password(account: &str) -> Result<bool> {
 	let have_tool = Command::new("secret-tool").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok();
 	if !have_tool {
-		eprintln!("secret-tool (libsecret) is not installed, so xfreerdp will ask for the Windows password.");
-		return Ok(());
+		eprintln!("secret-tool (libsecret) is not installed, so the Windows password is asked for on each connection.");
+		return Ok(false);
 	}
 	let known = Command::new("secret-tool")
 		.args(["lookup", "rdp-user", account])
@@ -417,10 +454,10 @@ fn store_password(account: &str) -> Result<()> {
 		.is_ok_and(|s| s.success());
 	if known {
 		eprintln!("The keyring already has the password of {account}.");
-		return Ok(());
+		return Ok(true);
 	}
-	if !prompt::confirm(&format!("Save the Windows password of {account} in the keyring? (otherwise xfreerdp asks every time)"), true)? {
-		return Ok(());
+	if !prompt::confirm(&format!("Save the Windows password of {account} in the keyring? (otherwise it is asked for every time)"), true)? {
+		return Ok(false);
 	}
 	let pw = prompt::new_password("Windows password:")?;
 	let mut child = Command::new("secret-tool")
@@ -429,7 +466,8 @@ fn store_password(account: &str) -> Result<()> {
 		.spawn()?;
 	child.stdin.take().unwrap().write_all(pw.as_bytes())?;
 	if !child.wait()?.success() {
-		eprintln!("Could not store it (is a keyring running? see the README); xfreerdp will ask for the password.");
+		eprintln!("Could not store it (is a keyring running? see the README), so it is asked for on each connection.");
+		return Ok(false);
 	}
-	Ok(())
+	Ok(true)
 }

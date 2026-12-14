@@ -25,6 +25,8 @@ package is left alone). The patch adds:
 - **Channel bindings for GOST server certificates.**
 - **A resizable sdl-freerdp window from the start**, so tiling window managers (Hyprland, Sway)
   tile it instead of floating it at a fixed size.
+- **No sdl-freerdp error dialog for a rejected password** when gost-rdp asks for it again
+  anyway (it sets `FREERDP_LAUNCHER_RETRIES_LOGON`), so its prompt follows without a click.
 
 The gateway only checks your certificate. The work PC then logs you in with NLA using your
 domain password (NTLM), so you go straight to your desktop.

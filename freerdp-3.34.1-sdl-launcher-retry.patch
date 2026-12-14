@@ -1,0 +1,25 @@
+sdl-freerdp: no error dialog for a rejected password when the launcher says it asks again
+(FREERDP_LAUNCHER_RETRIES_LOGON, set by gost-rdp).
+
+--- a/client/SDL/SDL3/sdl_context.cpp	2026-12-14 13:29:19.750646791 +0300
++++ b/client/SDL/SDL3/sdl_context.cpp	2026-12-14 13:29:19.754070280 +0300
+@@ -793,6 +793,19 @@
+ 			case sdl::error::DISCONNECT_BY_USER:
+ 			case sdl::error::CONNECT_CANCELLED:
+ 				break;
++			/* A launcher that asks for the password again itself (gost-rdp) says so, and then
++			 * the error dialog would only be one more click before its own prompt. */
++			case sdl::error::LOGON_FAILURE:
++			case sdl::error::CONNECT_WRONG_PASSWORD:
++				if (getenv("FREERDP_LAUNCHER_RETRIES_LOGON"))
++				{
++					WLog_Print(getWLog(), WLOG_INFO, "%s, the launcher asks again",
++					           sdl::error::exitCodeToTag(exit_code));
++					break;
++				}
++				showError = true;
++				getDialog().showError(error_msg);
++				break;
+ 			default:
+ 			{
+ 				showError = true;

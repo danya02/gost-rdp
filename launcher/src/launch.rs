@@ -132,6 +132,8 @@ pub fn run(cfg: &Config, p: &Profile, creds: Credentials, cli_args: &[String]) -
 	let openssl_conf = prefix.join("etc/openssl-gost.cnf");
 	let mut certs_path = cfg.certs_dir().into_os_string();
 	certs_path.push(":/etc/ssl/certs");
+	// When Windows rejects the password, gost-rdp asks again itself; otherwise the client does.
+	let we_ask_again = !supplied && (p.ask_password == AskPassword::GostRdp || from_keyring) && prompt::can_ask_secret();
 	let parent = getpid();
 	let credential_fds = credential_files.as_ref().map(|files| files.each_ref().map(AsRawFd::as_raw_fd));
 	loop {
@@ -161,6 +163,13 @@ pub fn run(cfg: &Config, p: &Profile, creds: Credentials, cli_args: &[String]) -
 		for v in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"] {
 			cmd.env_remove(v);
 		}
+		// Our FreeRDP patch then skips sdl-freerdp's error dialog for a rejected password: our
+		// prompt follows at once and says why.
+		if we_ask_again {
+			cmd.env("FREERDP_LAUNCHER_RETRIES_LOGON", "1");
+		} else {
+			cmd.env_remove("FREERDP_LAUNCHER_RETRIES_LOGON");
+		}
 		// The files stay open through spawn. Only the FreeRDP child inherits their fds.
 		unsafe {
 			cmd.pre_exec(move || {
@@ -181,11 +190,13 @@ pub fn run(cfg: &Config, p: &Profile, creds: Credentials, cli_args: &[String]) -
 		let Some(code) = status.code() else {
 			return Ok(128 + status.signal().expect("child exited without a code or signal"));
 		};
-		// FreeRDP's AUTH_FAILURE, LOGON_FAILURE and CONNECT_WRONG_PASSWORD.
-		if supplied || !matches!(code, 132 | 134 | 154) {
+		// FreeRDP's LOGON_FAILURE and CONNECT_WRONG_PASSWORD: the server's verdict on the password.
+		// Not AUTH_FAILURE (132): FreeRDP also uses it when the gateway refuses the certificate
+		// or NLA can't start, and a new password wouldn't help there.
+		if supplied || !matches!(code, 134 | 154) {
 			return Ok(code);
 		}
-		if (p.ask_password == AskPassword::GostRdp || from_keyring) && prompt::can_ask_secret() {
+		if we_ask_again {
 			let Some(answer) = password(p, Some("Windows rejected the password."))? else {
 				return Ok(code);
 			};

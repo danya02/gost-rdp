@@ -68,16 +68,7 @@ This is the token you get at the signing desk, with the key in a CryptoPro conta
 the **Rutoken S** is supported (not Rutoken ЭЦП / ECP, whose keys can't leave the chip), and only
 GOST R 34.10-2012 256-bit keys.
 
-1. Install Aktiv's driver, `ifd-rutokens`, from the AUR. Its PKGBUILD currently has an empty
-   `groups=('')` line that makepkg rejects (*"groups does not allow empty values"*), so remove
-   that line before building:
-   ```sh
-   git clone https://aur.archlinux.org/ifd-rutokens.git
-   cd ifd-rutokens
-   sed -i "/^groups=('')/d" PKGBUILD
-   makepkg -si
-   ```
-   (With yay: `yay -S --editmenu ifd-rutokens` and delete the line in the editor.)
+1. Install Aktiv's driver, `ifd-rutokens`, from the AUR, e.g. `yay -S ifd-rutokens`.
 2. Enable the smart card service and restart it, so it picks up the driver:
    ```sh
    sudo systemctl enable --now pcscd.socket

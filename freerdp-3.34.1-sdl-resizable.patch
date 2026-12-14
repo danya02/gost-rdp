@@ -1,0 +1,32 @@
+sdl-freerdp: with /dynamic-resolution, create the window resizable, so tiling window managers
+(Hyprland, sway, ...) tile it instead of floating a fixed-size window.
+
+index a93e1e73d9..5eda2260fc 100644
+--- a/client/SDL/SDL3/sdl_context.cpp
++++ b/client/SDL/SDL3/sdl_context.cpp
+@@ -411,7 +411,8 @@ BOOL SdlContext::postConnect(freerdp* instance)
+ 	context->update->SetKeyboardIndicators = sdlInput::keyboard_set_indicators;
+ 	context->update->SetKeyboardImeStatus = sdlInput::keyboard_set_ime_status;
+ 
+-	if (!sdl->setResizeable(false))
++	/* Resizable from the start with /dynamic-resolution, see createWindows. */
++	if (!sdl->setResizeable(true))
+ 		return FALSE;
+ 	if (!sdl->setFullscreen(freerdp_settings_get_bool(context->settings, FreeRDP_Fullscreen) ||
+ 	                            freerdp_settings_get_bool(context->settings, FreeRDP_UseMultimon),
+@@ -554,6 +555,15 @@ bool SdlContext::createWindows()
+ 		if (!freerdp_settings_get_bool(settings, FreeRDP_Decorations))
+ 			flags |= SDL_WINDOW_BORDERLESS;
+ 
++		/* Tiling window managers decide whether to tile a window when it is mapped, and float one
++		 * whose size is fixed. With /dynamic-resolution the session follows the window anyway (the
++		 * display channel sends the size the window has when it comes up), so make the window
++		 * resizable from the start instead of only once the channel is there. */
++		if (!freerdp_settings_get_bool(settings, FreeRDP_Fullscreen) &&
++		    (freerdp_settings_get_bool(settings, FreeRDP_DynamicResolutionUpdate) ||
++		     freerdp_settings_get_bool(settings, FreeRDP_SmartSizing)))
++			flags |= SDL_WINDOW_RESIZABLE;
++
+ 		/* RemoteApp: the desktop only shows when needed (drawToWindows). */
+ 		if (freerdp_settings_get_bool(settings, FreeRDP_RemoteApplicationMode))
+ 			flags |= SDL_WINDOW_HIDDEN;

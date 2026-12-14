@@ -78,6 +78,7 @@ source=(
   "libprov::git+https://github.com/provider-corner/libprov.git#commit=$_libprovcommit"
   freerdp-$_freerdpver-gost-gateway.patch
   freerdp-$_freerdpver-sdl-events.patch
+  freerdp-$_freerdpver-sdl-resizable.patch
   gost-rdp-import-pfx
   gost-pfx2pem.c
   openssl-gost.cnf
@@ -90,6 +91,7 @@ sha256sums=('SKIP'
             'SKIP'
             'bbcfa1d8a0e3e3013d000a2bf8c8890b9d999f1447c836782e9d5f21bff84a10'
             '32549df2cec89bf87844e446077e935d10f47c6920184fa7f849722c79db5568'
+            '38cdd2978c664d158cee7f978ca4d28def6086ba6b92a581719b917068aaf0bf'
             '22f1cbcf796c9e5e916e604d1d160794de109901970d445b422b25880647b91a'
             '8f02e2e16fed96d7b872bd83d8617984bf81f4018921e912ced2486101cf8720'
             'eb557c7a6f75bbb6f2e1455068590824bd805bc4db371382709e697d78d885d9'
@@ -102,6 +104,7 @@ prepare() {
 
   patch -d freerdp -Np1 -i "$srcdir/freerdp-$_freerdpver-gost-gateway.patch"
   patch -d freerdp -Np1 -i "$srcdir/freerdp-$_freerdpver-sdl-events.patch"
+  patch -d freerdp -Np1 -i "$srcdir/freerdp-$_freerdpver-sdl-resizable.patch"
 
   cargo fetch --locked --manifest-path "$_launcher/Cargo.toml" --target "$(rustc -vV | sed -n 's/^host: //p')"
 }

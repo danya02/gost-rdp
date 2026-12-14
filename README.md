@@ -10,7 +10,7 @@ You don't need a Windows VM, or CryptoPro CSP on Linux.
 
 ## What this is
 
-It's FreeRDP 3.34.1 with a patch, installed under `/opt/gost-rdp` (the system `freerdp`
+It's FreeRDP 3.34.1 with patches, installed under `/opt/gost-rdp` (the system `freerdp`
 package is left alone). The patch adds:
 
 - **GOST TLS to the gateway.** Such gateways may only speak `GOST2012-KUZNYECHIK-KUZNYECHIKOMAC`;
@@ -23,6 +23,8 @@ package is left alone). The patch adds:
   (`{RDG-Connection-Id}:b48ab399-022e-47b7-9492-7765d9699199`, a constant from mstscax.dll).
   Upstream FreeRDP doesn't implement this.
 - **Channel bindings for GOST server certificates.**
+- **A resizable sdl-freerdp window from the start**, so tiling window managers (Hyprland, Sway)
+  tile it instead of floating it at a fixed size.
 
 The gateway only checks your certificate. The work PC then logs you in with NLA using your
 domain password (NTLM), so you go straight to your desktop.
@@ -168,8 +170,10 @@ whichever of the two the profile's `ask_password` names (setup asks you which):
 - `"freerdp"`: the client asks. xfreerdp asks in the terminal and can't without one; sdl-freerdp
   (what "send Windows-key shortcuts" picks) opens a login window of its own, even in a terminal.
 
-Either way the password is only kept in memory and is not visible in `ps`. With a wrong one,
-neither client asks again: the connection ends and you start it again.
+Either way the password is only kept in memory and is not visible in `ps`. When Windows rejects
+it (also a stale one from the keyring), gost-rdp asks again and reconnects, without asking for the
+token PIN again; with `"freerdp"`, sdl-freerdp asks again itself. Only a password you gave on
+the command line (`/p:`) ends the connection.
 
 With the keyring, the password comes from your desktop's Secret Service and nothing asks:
 
@@ -224,7 +228,8 @@ Without `--profile`, `gost-rdp` uses the profile of the certificate on the plugg
 otherwise your only profile with key files (and asks if there are several). A token with a
 certificate no profile uses yet gets an offer to set one up (or to never ask again about it).
 Started from a desktop launcher without a terminal, the PIN (and the Windows password, see step 5)
-is asked for with `pinentry`.
+is asked for with `pinentry`, and errors are shown with it (or `notify-send`). A wrong PIN asks
+again, showing the attempts left.
 
 Always on: resizing the window resizes the remote desktop (`/dynamic-resolution`), sound
 plays locally (`/sound`), dropped connections reconnect (`/auto-reconnect`), and the clipboard

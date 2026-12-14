@@ -14,6 +14,7 @@ use crate::container::{self, Header, PrivateKey};
 
 const CONTAINERS_DIR: [[u8; 2]; 3] = [[0x00, 0x00], [0x00, 0x00], [0x02, 0x00]];
 const USER_PIN: u8 = 0x02;
+pub const PIN_BLOCKED: &str = "the token's PIN is blocked; it can be unblocked with the admin PIN";
 
 /// A container found on a token.
 #[derive(Clone)]
@@ -64,7 +65,7 @@ impl Token {
 		let mut buf = [0u8; 300];
 		let r = self.card.transmit(cmd, &mut buf).context("token communication failed")?;
 		if r.len() < 2 {
-			bail!("short response from the token");
+			return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "short response from the token").into());
 		}
 		let sw = u16::from_be_bytes([r[r.len() - 2], r[r.len() - 1]]);
 		Ok((r[..r.len() - 2].to_vec(), sw))
@@ -208,57 +209,96 @@ pub enum PinResult {
 	WrongPin { tries_left: Option<u8> },
 }
 
-/// Reads the key of `c`. `ask_pin(tries_left)` asks the user, None = cancelled.
+pub enum PinError {
+	Retry(anyhow::Error),
+	Fatal(anyhow::Error),
+}
+
+fn card_error(e: anyhow::Error) -> PinError {
+	use pcsc::Error::*;
+	match e.downcast_ref::<pcsc::Error>() {
+		Some(NoSmartcard | RemovedCard | UnknownReader | ReaderUnavailable | NoReadersAvailable) => {
+			PinError::Fatal(e.context("the token was removed"))
+		}
+		Some(ChvBlocked) => PinError::Fatal(e.context(PIN_BLOCKED)),
+		Some(CancelledByUser) => PinError::Fatal(anyhow!("cancelled")),
+		Some(SharingViolation) => PinError::Retry(e.context("another program is using the token")),
+		_ => PinError::Retry(e),
+	}
+}
+
+fn pin_token(c: &TokenContainer) -> Result<Token, PinError> {
+	let ctx = context().context("pcscd is not running").map_err(PinError::Retry)?;
+	connect(&ctx, &c.reader).map_err(card_error)?.context("the token was removed").map_err(PinError::Fatal)
+}
+
+/// None means that VERIFY succeeded and the key can be read.
+fn verify_result(sw: u16) -> Result<Option<PinResult>, PinError> {
+	match sw {
+		0x9000 => Ok(None),
+		0x6300 => Ok(Some(PinResult::WrongPin { tries_left: None })),
+		0x63c0 | 0x6983 => Err(PinError::Fatal(anyhow!(PIN_BLOCKED))),
+		0x63c1..=0x63cf => Ok(Some(PinResult::WrongPin { tries_left: Some((sw & 0xf) as u8) })),
+		0x6700 | 0x6a80 => Err(PinError::Retry(anyhow!("The PIN has the wrong length."))),
+		_ => Err(PinError::Retry(anyhow!("token refused the PIN ({sw:04X})"))),
+	}
+}
+
+/// Reads the key of `c` after verifying the PIN.
 /// `ask_password` is used only if the container also has a password of its own.
 pub fn read_key(
 	c: &TokenContainer,
 	pin: &str,
 	ask_password: &mut dyn FnMut() -> Result<Option<Zeroizing<String>>>,
-) -> Result<PinResult> {
-	let ctx = context().context("pcscd is not running")?;
-	let tok = connect(&ctx, &c.reader)?.context("the token was removed")?;
+) -> Result<PinResult, PinError> {
+	let mut tok = pin_token(c)?;
 	// Exclusive while the PIN is verified; the card is reset afterwards so the verified state
 	// doesn't outlive this call.
-	let mut tx = TokenSession { tok };
-	tx.tok.card.reconnect(ShareMode::Exclusive, Protocols::ANY, pcsc::Disposition::LeaveCard)
-		.context("another program is using the token")?;
-	let mut cmd = vec![0x00, 0x20, 0x00, USER_PIN, pin.len() as u8];
-	cmd.extend_from_slice(pin.as_bytes());
-	let sw = tx.tok.apdu(&cmd)?.1;
-	cmd.iter_mut().for_each(|b| *b = 0);
-	match sw {
-		0x9000 => {}
-		sw if sw & 0xfff0 == 0x63c0 => return Ok(PinResult::WrongPin { tries_left: Some((sw & 0xf) as u8) }),
-		0x6983 => bail!("the PIN is blocked; it can be unblocked with the admin PIN (Rutoken control panel)"),
-		sw => bail!("token refused the PIN ({sw:04X})"),
+	tok.card.reconnect(ShareMode::Exclusive, Protocols::ANY, Disposition::LeaveCard)
+		.context("cannot get exclusive access to the token").map_err(card_error)?;
+	let tx = TokenSession { tok };
+	let sw = {
+		let mut cmd = Zeroizing::new(vec![0x00, 0x20, 0x00, USER_PIN, pin.len() as u8]);
+		cmd.extend_from_slice(pin.as_bytes());
+		tx.tok.apdu(&cmd).map_err(card_error)?.1
+	};
+	if let Some(result) = verify_result(sw)? {
+		return Ok(result);
 	}
-	let masks = tx.tok.read_file(c.id, 0x01)?;
-	let primary = tx.tok.read_file(c.id, 0x02)?;
-	let copies = (tx.tok.read_file(c.id, 0x04).ok(), tx.tok.read_file(c.id, 0x05).ok());
+	let communication_error = |e: &anyhow::Error| e.is::<pcsc::Error>() || e.is::<std::io::Error>();
+	let read_required = |file| tx.tok.read_file(c.id, file).map_err(|e| {
+		if communication_error(&e) { card_error(e) } else { PinError::Fatal(e) }
+	});
+	let read_copy = |file| match tx.tok.read_file(c.id, file) {
+		Ok(data) => Ok(Some(data)),
+		Err(e) if communication_error(&e) => Err(card_error(e)),
+		Err(_) => Ok(None),
+	};
+	let masks = read_required(0x01)?;
+	let primary = read_required(0x02)?;
+	let copies = (read_copy(0x04)?, read_copy(0x05)?);
 	drop(tx); // resets the card
 	let mut password = Zeroizing::new(String::new());
 	loop {
-		if let Some(k) = container::decrypt(&c.header, &masks, &primary, &password)? {
+		if let Some(k) = container::decrypt(&c.header, &masks, &primary, &password).map_err(PinError::Fatal)? {
 			return Ok(PinResult::Key(k));
 		}
 		if let (Some(m2), Some(p2)) = &copies {
-			if let Some(k) = container::decrypt(&c.header, m2, p2, &password)? {
+			if let Some(k) = container::decrypt(&c.header, m2, p2, &password).map_err(PinError::Fatal)? {
 				return Ok(PinResult::Key(k));
 			}
 		}
 		// Containers made at a signing desk have no password of their own (the PIN protects them).
-		match ask_password()? {
+		match ask_password().map_err(PinError::Fatal)? {
 			Some(p) => password = p,
-			None => bail!("cancelled"),
+			None => return Err(PinError::Fatal(anyhow!("cancelled"))),
 		}
 	}
 }
 
 /// PIN attempts left on the token holding `c`.
-pub fn pin_tries(c: &TokenContainer) -> Result<Option<u8>> {
-	let ctx = context().context("pcscd is not running")?;
-	let tok = connect(&ctx, &c.reader)?.context("the token was removed")?;
-	tok.pin_tries()
+pub fn pin_tries(c: &TokenContainer) -> Result<Option<u8>, PinError> {
+	pin_token(c)?.pin_tries().map_err(card_error)
 }
 
 struct TokenSession {
@@ -268,5 +308,24 @@ struct TokenSession {
 impl Drop for TokenSession {
 	fn drop(&mut self) {
 		let _ = self.tok.card.reconnect(ShareMode::Shared, Protocols::ANY, Disposition::ResetCard);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::{verify_result, PinError, PinResult, PIN_BLOCKED};
+
+	#[test]
+	fn verify_status() {
+		assert!(matches!(verify_result(0x9000), Ok(None)));
+		assert!(matches!(verify_result(0x6300), Ok(Some(PinResult::WrongPin { tries_left: None }))));
+		assert!(matches!(verify_result(0x63c2), Ok(Some(PinResult::WrongPin { tries_left: Some(2) }))));
+		for sw in [0x63c0, 0x6983] {
+			assert!(matches!(verify_result(sw), Err(PinError::Fatal(e)) if e.to_string() == PIN_BLOCKED));
+		}
+		for sw in [0x6700, 0x6a80] {
+			assert!(matches!(verify_result(sw), Err(PinError::Retry(e)) if e.to_string() == "The PIN has the wrong length."));
+		}
+		assert!(matches!(verify_result(0x6f00), Err(PinError::Retry(e)) if e.to_string() == "token refused the PIN (6F00)"));
 	}
 }

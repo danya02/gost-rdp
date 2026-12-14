@@ -16,7 +16,7 @@ use cert::CertInfo;
 use container::PrivateKey;
 use launch::Credentials;
 use profile::{CertSource, Config, Profile};
-use token::{PinResult, TokenContainer};
+use token::{PinError, PinResult, TokenContainer};
 
 const USAGE: &str = "\
 Usage: gost-rdp [--profile NAME] [xfreerdp options...]
@@ -45,33 +45,41 @@ Run setup again to change a profile; it starts from the current answers.
 Profiles are in $XDG_CONFIG_HOME/gost-rdp/profiles/.";
 
 fn main() {
-	if let Err(e) = run() {
-		eprintln!("gost-rdp: {e:#}");
-		std::process::exit(1);
-	}
+	let code = match run() {
+		Ok(code) => code,
+		Err(e) => {
+			let message = format!("{e:#}");
+			eprintln!("gost-rdp: {message}");
+			if !prompt::interactive() && message != "cancelled" {
+				prompt::show_error(&message);
+			}
+			1
+		}
+	};
+	std::process::exit(code);
 }
 
-fn run() -> Result<()> {
+fn run() -> Result<i32> {
 	let args: Vec<String> = std::env::args().skip(1).collect();
 	let cfg = Config::new()?;
 	match args.first().map(String::as_str) {
 		Some("-V" | "--version") => {
 			println!("gost-rdp {}", env!("CARGO_PKG_VERSION"));
-			Ok(())
+			Ok(0)
 		}
 		Some("-h" | "--help" | "help") => {
 			println!("{USAGE}");
-			Ok(())
+			Ok(0)
 		}
 		Some("setup") => {
 			migrate(&cfg)?;
 			let name = setup::run(&cfg, parse_setup(&args[1..])?)?;
 			let hint = if cfg.load_all()?.len() > 1 { format!(" --profile {name}") } else { String::new() };
 			eprintln!("Connect with: gost-rdp{hint}");
-			Ok(())
+			Ok(0)
 		}
-		Some("profiles") => list_profiles(&cfg),
-		Some("tokens") => list_tokens(),
+		Some("profiles") => list_profiles(&cfg).map(|()| 0),
+		Some("tokens") => list_tokens().map(|()| 0),
 		_ => connect(&cfg, args),
 	}
 }
@@ -149,7 +157,7 @@ fn token_certs() -> Vec<(TokenContainer, CertInfo)> {
 	v
 }
 
-fn connect(cfg: &Config, mut args: Vec<String>) -> Result<()> {
+fn connect(cfg: &Config, mut args: Vec<String>) -> Result<i32> {
 	// our options come first; everything after them (or after --) goes to xfreerdp
 	let mut chosen = std::env::var("GOST_RDP_PROFILE").ok().filter(|s| !s.is_empty());
 	loop {
@@ -202,8 +210,7 @@ fn connect(cfg: &Config, mut args: Vec<String>) -> Result<()> {
 			Credentials::Memory { cert_pem: info.pem(), key_pem: key.to_pkcs8_pem() }
 		}
 	};
-	launch::exec(cfg, &profile, creds, &args)?;
-	Ok(())
+	launch::run(cfg, &profile, creds, &args)
 }
 
 /// Which profile to use when none is named.
@@ -295,40 +302,60 @@ fn choose(list: Vec<(String, Profile)>, interactive: bool) -> Result<(String, Pr
 fn unlock(c: &TokenContainer, info: &CertInfo) -> Result<PrivateKey> {
 	let mut error: Option<String> = None;
 	loop {
-		let tries = token::pin_tries(c)?;
-		match tries {
-			Some(0) => bail!("the token's PIN is blocked; it can be unblocked with the admin PIN"),
-			Some(t @ 1..=2) => {
-				if !prompt::interactive() {
-					bail!("only {t} PIN attempt(s) left before the token locks; run gost-rdp in a terminal to go on");
-				}
-				if !prompt::confirm(&format!("Only {t} PIN attempt(s) left before the token locks. Go on?"), false)? {
-					bail!("cancelled");
-				}
+		let (tries, recheck) = match token::pin_tries(c) {
+			Ok(tries) => (tries, false),
+			Err(PinError::Retry(e)) => {
+				error.get_or_insert_with(|| format!("{e:#}"));
+				(None, true)
 			}
-			_ => {}
-		}
+			Err(PinError::Fatal(e)) => return Err(e),
+		};
+		check_pin_tries(tries)?;
 		let left = tries.map(|t| format!(" ({t} attempts left)")).unwrap_or_default();
 		let desc = format!("Rutoken S PIN for {}{left}", info.subject);
 		let Some(pin) = prompt::secret("gost-rdp", &desc, "PIN:", error.as_deref())? else {
 			bail!("cancelled");
 		};
+		// Check again before VERIFY if the card couldn't report its attempts earlier.
+		if recheck {
+			match token::pin_tries(c) {
+				Ok(tries) => check_pin_tries(tries)?,
+				Err(PinError::Retry(e)) => {
+					error = Some(format!("{e:#}"));
+					continue;
+				}
+				Err(PinError::Fatal(e)) => return Err(e),
+			}
+		}
 		let mut ask_password = || prompt::secret("gost-rdp", "The key container has a password of its own.", "Password:", None);
-		match token::read_key(c, &pin, &mut ask_password)? {
-			PinResult::Key(k) => {
+		match token::read_key(c, &pin, &mut ask_password) {
+			Ok(PinResult::Key(k)) => {
 				if !info.der.windows(64).any(|w| w == k.public) {
 					bail!("the key on the token does not match its certificate");
 				}
 				return Ok(k);
 			}
-			PinResult::WrongPin { tries_left } => {
+			Ok(PinResult::WrongPin { tries_left }) => {
 				error = Some(match tries_left {
 					Some(t) => format!("Wrong PIN, {t} attempts left."),
 					None => "Wrong PIN.".into(),
 				});
 			}
+			Err(PinError::Retry(e)) => error = Some(format!("{e:#}")),
+			Err(PinError::Fatal(e)) => return Err(e),
 		}
 	}
+}
+
+fn check_pin_tries(tries: Option<u8>) -> Result<()> {
+	let Some(t) = tries else { return Ok(()) };
+	if t == 0 {
+		bail!(token::PIN_BLOCKED);
+	}
+	if t <= 2 && !prompt::confirm_pin_attempt(&format!("Only {t} PIN attempt(s) left before the token locks. Go on?"))? {
+		bail!("cancelled");
+	}
+	Ok(())
 }
 
 fn list_profiles(cfg: &Config) -> Result<()> {

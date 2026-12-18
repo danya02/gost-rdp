@@ -4,7 +4,7 @@
 
 pkgname=gost-rdp
 pkgver=0.4.3
-pkgrel=1
+pkgrel=2
 _freerdpver=3.34.1
 _gostcommit=af2b7e69e855572202420ffc36bae06ccd70796b  # gost-engine v3.0.5-2
 _libprovcommit=d5d381f71c90fe0c91f861784b715b189554f1f2  # its libprov submodule
@@ -77,6 +77,7 @@ source=(
   "gost-engine::git+https://github.com/gost-engine/engine.git#commit=$_gostcommit"
   "libprov::git+https://github.com/provider-corner/libprov.git#commit=$_libprovcommit"
   freerdp-$_freerdpver-gost-gateway.patch
+  freerdp-$_freerdpver-gateway-proxy.patch
   freerdp-$_freerdpver-sdl-events.patch
   freerdp-$_freerdpver-sdl-resizable.patch
   freerdp-$_freerdpver-sdl-launcher-retry.patch
@@ -91,6 +92,7 @@ sha256sums=('SKIP'
             'SKIP'
             'SKIP'
             'bbcfa1d8a0e3e3013d000a2bf8c8890b9d999f1447c836782e9d5f21bff84a10'
+            '3d117d17f1aae834d4f184b53ed3dccb10343d285d216ae5edfe91e2b5446ae3'
             '32549df2cec89bf87844e446077e935d10f47c6920184fa7f849722c79db5568'
             '38cdd2978c664d158cee7f978ca4d28def6086ba6b92a581719b917068aaf0bf'
             '3cc780aa0f13e843621b25f4c17e99ebb63a456f82fadee51b79d66b6622802b'
@@ -105,6 +107,7 @@ prepare() {
   git -C gost-engine -c protocol.file.allow=always submodule update
 
   patch -d freerdp -Np1 -i "$srcdir/freerdp-$_freerdpver-gost-gateway.patch"
+  patch -d freerdp -Np1 -i "$srcdir/freerdp-$_freerdpver-gateway-proxy.patch"
   patch -d freerdp -Np1 -i "$srcdir/freerdp-$_freerdpver-sdl-events.patch"
   patch -d freerdp -Np1 -i "$srcdir/freerdp-$_freerdpver-sdl-resizable.patch"
   patch -d freerdp -Np1 -i "$srcdir/freerdp-$_freerdpver-sdl-launcher-retry.patch"

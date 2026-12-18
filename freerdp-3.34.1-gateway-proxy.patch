@@ -1,0 +1,34 @@
+FreeRDP 3.34.1: use the configured proxy for RD Gateway connections.
+
+Use the selected peer for TCP, then tunnel to the TLS destination. The
+latter stays the same even when RDG opens its second HTTP channel using
+the first socket's peer address. Keep direct connections unchanged.
+
+diff --git a/libfreerdp/core/utils.c b/libfreerdp/core/utils.c
+index 2d6741f..2658b62 100644
+--- a/libfreerdp/core/utils.c
++++ b/libfreerdp/core/utils.c
+@@ -768,2 +768,2 @@ BOOL utils_tls_connect(rdpContext* context, rdpTls* tls, wLog* log, const char*
+-	const char* peerHostname = hostname;
+-	UINT16 peerPort = port;
++	const char* proxyHostname = nullptr;
++	UINT16 proxyPort = 0;
+@@ -772,2 +772,4 @@ BOOL utils_tls_connect(rdpContext* context, rdpTls* tls, wLog* log, const char*
+-	BOOL isProxyConnection =
+-	    proxy_prepare(settings, &peerHostname, &peerPort, &proxyUsername, &proxyPassword);
++	const BOOL isProxyConnection =
++	    proxy_prepare(settings, &proxyHostname, &proxyPort, &proxyUsername, &proxyPassword);
++	const char* peerHostname = isProxyConnection ? proxyHostname : hostname;
++	const UINT16 peerPort = isProxyConnection ? proxyPort : port;
+@@ -783 +785 @@ BOOL utils_tls_connect(rdpContext* context, rdpTls* tls, wLog* log, const char*
+-		bio = utils_tls_layer_bio(context, hostname, port, timeout);
++		bio = utils_tls_layer_bio(context, peerHostname, peerPort, timeout);
+@@ -785 +787 @@ BOOL utils_tls_connect(rdpContext* context, rdpTls* tls, wLog* log, const char*
+-		bio = utils_tls_socket_bio(context, hostname, port, timeout);
++		bio = utils_tls_socket_bio(context, peerHostname, peerPort, timeout);
+@@ -796 +798,4 @@ BOOL utils_tls_connect(rdpContext* context, rdpTls* tls, wLog* log, const char*
+-		if (!proxy_connect(context, bufferedBio, proxyUsername, proxyPassword, hostname, port))
++		/* A second gateway channel may supply the first socket's peer (the proxy).
++		 * Request a tunnel to the original TLS destination on every channel. */
++		if (!proxy_connect(context, bufferedBio, proxyUsername, proxyPassword, tls->hostname,
++		                   tls->port))
